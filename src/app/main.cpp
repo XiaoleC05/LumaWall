@@ -6,8 +6,12 @@
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPushButton>
@@ -20,6 +24,94 @@
 static QString argValue(const QStringList &args, const QString &flag) {
     const int i = args.indexOf(flag);
     return (i >= 0 && i + 1 < args.size()) ? args.at(i + 1) : QString();
+}
+
+// Developer benchmark: drives real slots on the shown window and reports timings as JSON.
+static void runUiBenchmark(MainWindow &window, QApplication &app, const QString &outPath) {
+    QTimer::singleShot(600, &window, [&window, &app, outPath]() {
+        auto settle = [&window]() {
+            for (int i = 0; i < 3; ++i) {
+                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            }
+        };
+        auto search = [&window](const QString &text) {
+            QMetaObject::invokeMethod(&window, "onSearchChanged", Q_ARG(QString, text));
+        };
+        auto summarize = [](QList<double> values, const QString &prefix, QJsonObject &out) {
+            if (values.isEmpty()) return;
+            double total = 0, worst = 0;
+            for (double v : values) { total += v; worst = qMax(worst, v); }
+            out.insert(prefix + QStringLiteral("_avg_ms"), total / values.size());
+            out.insert(prefix + QStringLiteral("_max_ms"), worst);
+            out.insert(prefix + QStringLiteral("_runs"), values.size());
+        };
+        settle();
+        search(QStringLiteral("warm")); settle();
+        search(QString()); settle();
+
+        QJsonObject out;
+        QList<double> searchMs;
+        QList<double> searchSlotMs;
+        const QStringList queries{QStringLiteral("2"), QStringLiteral("20"), QStringLiteral("207"), QStringLiteral("2077"), QString(),
+                                  QStringLiteral("天"), QStringLiteral("天气"), QStringLiteral("天气之子"), QString(),
+                                  QStringLiteral("4"), QStringLiteral("4K"), QStringLiteral("4K "), QString(),
+                                  QStringLiteral("the"), QStringLiteral("the "), QString(),
+                                  QStringLiteral("夏"), QStringLiteral("夏日"), QStringLiteral("夏 seaside"), QString()};
+        for (const QString &q : queries) {
+            QElapsedTimer t; t.start();
+            search(q);
+            const double slotMs = t.nsecsElapsed() / 1e6;
+            settle();
+            searchSlotMs.append(slotMs);
+            searchMs.append(t.nsecsElapsed() / 1e6);
+        }
+        summarize(searchMs, QStringLiteral("search"), out);
+        summarize(searchSlotMs, QStringLiteral("search_slot"), out);
+
+        QList<double> filterMs;
+        QList<double> filterSlotMs;
+        for (int id : {1, 2, 3, 4, 5, 0}) {
+            QElapsedTimer t; t.start();
+            QMetaObject::invokeMethod(&window, "onFilterChanged", Q_ARG(int, id));
+            const double slotMs = t.nsecsElapsed() / 1e6;
+            settle();
+            filterSlotMs.append(slotMs);
+            filterMs.append(t.nsecsElapsed() / 1e6);
+        }
+        summarize(filterMs, QStringLiteral("filter"), out);
+        summarize(filterSlotMs, QStringLiteral("filter_slot"), out);
+
+        QList<double> selectMs;
+        int selected = 0;
+        const QList<WallpaperCard *> cards = window.findChildren<WallpaperCard *>();
+        for (WallpaperCard *card : cards) {
+            if (selected >= 8) break;
+            if (!card->isVisibleTo(&window)) continue;
+            QElapsedTimer t; t.start();
+            QMetaObject::invokeMethod(&window, "onCardClicked", Q_ARG(QString, card->key()));
+            settle();
+            selectMs.append(t.nsecsElapsed() / 1e6);
+            ++selected;
+        }
+        summarize(selectMs, QStringLiteral("select"), out);
+
+        QMetaObject::invokeMethod(&window, "onMemoryTick");
+        QList<double> memoryMs;
+        for (int i = 0; i < 10; ++i) {
+            QElapsedTimer t; t.start();
+            QMetaObject::invokeMethod(&window, "onMemoryTick");
+            memoryMs.append(t.nsecsElapsed() / 1e6);
+        }
+        summarize(memoryMs, QStringLiteral("memory_tick"), out);
+
+        QFile f(outPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(QJsonDocument(out).toJson(QJsonDocument::Indented));
+            f.close();
+        }
+        QTimer::singleShot(0, &app, &QCoreApplication::quit);
+    });
 }
 
 static QString locateEngineDir(const QString &explicitDir) {
@@ -54,8 +146,9 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
     const bool autoDefender = args.contains(QStringLiteral("--auto-defender"));
     const bool autoNext = args.contains(QStringLiteral("--auto-next"));
     const bool autoPause = args.contains(QStringLiteral("--auto-pause"));
+    const QString autoSearch = argValue(args, QStringLiteral("--auto-search"));
     if (exitAfter > 0) QTimer::singleShot(exitAfter, &app, &QCoreApplication::quit);
-    const bool hasAction = autoImport || !autoKey.isEmpty() || autoApply || autoDefender || autoNext || autoPause;
+    const bool hasAction = autoImport || !autoKey.isEmpty() || autoApply || autoDefender || autoNext || autoPause || !autoSearch.isEmpty();
     if (capturePath.isEmpty() && !hasAction) return;
 
     auto overlay = [&window]() -> BusyOverlay * { return window.findChild<BusyOverlay *>(); };
@@ -82,8 +175,16 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
         poll->start(200);
     };
     auto next = std::make_shared<std::function<void()>>();
-    *next = [&, autoKey, autoApply, autoDefender, autoNext, autoPause, finish, beginDefenderPoll]() {
+    *next = [&, autoKey, autoApply, autoDefender, autoNext, autoPause, autoSearch, finish, beginDefenderPoll]() {
         if (!autoKey.isEmpty()) QMetaObject::invokeMethod(&window, "onCardClicked", Q_ARG(QString, autoKey));
+        if (!autoSearch.isEmpty()) {
+            QTimer::singleShot(350, &window, [&window, autoSearch, finish]() {
+                if (auto *edit = window.findChild<QLineEdit *>(QStringLiteral("searchEdit"))) edit->setText(autoSearch);
+                else QMetaObject::invokeMethod(&window, "onSearchChanged", Q_ARG(QString, autoSearch));
+                QTimer::singleShot(900, &window, finish);
+            });
+            return;
+        }
         if (autoNext) {
             QTimer::singleShot(350, &window, [&window, finish]() {
                 QMetaObject::invokeMethod(&window, "onNextClicked");
@@ -145,6 +246,11 @@ int main(int argc, char **argv) {
 
     MainWindow window(dataDir, engineDir);
     window.show();
+    const QString benchPath = argValue(args, QStringLiteral("--bench-ui"));
+    if (!benchPath.isEmpty()) {
+        runUiBenchmark(window, app, benchPath);
+        return app.exec();
+    }
     runAutomation(window, app, args);
     return app.exec();
 }

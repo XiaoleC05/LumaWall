@@ -11,6 +11,7 @@
 
 class QButtonGroup;
 class QFrame;
+class QGridLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -85,6 +86,7 @@ private:
     QWidget *buildEmptyLibraryPage();
     QWidget *makeToggleRow(const QString &title, const QString &caption, ToggleSwitch *toggle);
     void rebuildLibraryCards();
+    void applyLibraryFilter();
     void updateLibraryHeader();
     void updateEmptyLibrary();
     void updateSelectionVisuals();
@@ -167,6 +169,11 @@ private:
     QPushButton *m_emptyPrimary = nullptr;
     QPushButton *m_emptySecondary = nullptr;
     QHash<QString, WallpaperCard *> m_cards;
+    QWidget *m_cardsContent = nullptr;
+    QGridLayout *m_cardsGrid = nullptr;
+    int m_visibleCardCount = 0;
+    int m_gridRowStretch = -1;
+    QString m_applyButtonSignature;
 
     // Detail
     PreviewWidget *m_preview = nullptr;

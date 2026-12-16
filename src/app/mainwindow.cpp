@@ -31,6 +31,7 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSignalBlocker>
@@ -390,7 +391,7 @@ QWidget *MainWindow::buildLibraryPanel() {
         else {
             if (m_searchEdit) m_searchEdit->clear();
             if (m_filterGroup && m_filterGroup->button(kFilterAll)) m_filterGroup->button(kFilterAll)->setChecked(true);
-            m_filterId = kFilterAll; m_searchText.clear(); rebuildLibraryCards();
+            m_filterId = kFilterAll; m_searchText.clear(); applyLibraryFilter();
         }
     });
     connect(m_emptySecondary, &QPushButton::clicked, this, &MainWindow::onAddFiles);
@@ -795,9 +796,51 @@ lw::WallpaperItem *MainWindow::selectedItem() {
 }
 
 void MainWindow::rebuildLibraryCards() {
-    if (m_cards.isEmpty() && m_libraryScroll->widget()) { /* still rebuild for search/filter */ }
+    // Library content or reports changed: drop the old card pool and build a fresh one.
     m_cards.clear();
+    m_cardsGrid = nullptr;
+    m_cardsContent = nullptr;
+    m_visibleCardCount = 0;
+    m_gridRowStretch = -1;
     if (QWidget *old = m_libraryScroll->takeWidget()) old->deleteLater();
+    if (m_items.isEmpty()) {
+        m_libraryStack->setCurrentWidget(m_emptyPage);
+        updateEmptyLibrary();
+        updateLibraryHeader();
+        return;
+    }
+    auto *content = new QWidget();
+    content->setObjectName(QStringLiteral("cardsContent"));
+    content->setStyleSheet(QStringLiteral("QWidget#cardsContent { background: transparent; }"));
+    auto *grid = new QGridLayout(content);
+    grid->setContentsMargins(0, 0, 5, 2);
+    grid->setHorizontalSpacing(9);
+    grid->setVerticalSpacing(9);
+    grid->setColumnStretch(0, 1);
+    grid->setColumnStretch(1, 1);
+    for (const lw::WallpaperItem &item : m_items) {
+        auto *card = new WallpaperCard(item, content);
+        connect(card, &WallpaperCard::clicked, this, &MainWindow::onCardClicked);
+        m_cards.insert(item.key, card);
+    }
+    m_cardsContent = content;
+    m_cardsGrid = grid;
+    m_libraryScroll->setWidget(content);
+    applyLibraryFilter();
+}
+
+void MainWindow::applyLibraryFilter() {
+    if (!m_cardsGrid || !m_cardsContent) {
+        m_libraryStack->setCurrentWidget(m_emptyPage);
+        updateEmptyLibrary();
+        updateLibraryHeader();
+        return;
+    }
+    // Search/filter only reflows the existing cards: no widget destruction, no cover cache churn.
+    while (QLayoutItem *li = m_cardsGrid->takeAt(0)) delete li;
+    if (m_gridRowStretch >= 0) m_cardsGrid->setRowStretch(m_gridRowStretch, 0);
+    m_gridRowStretch = -1;
+    if (QScrollBar *bar = m_libraryScroll->verticalScrollBar()) bar->setValue(0);
     QList<const lw::WallpaperItem *> visible;
     const QString q = m_searchText.trimmed().toCaseFolded();
     for (const lw::WallpaperItem &item : m_items) {
@@ -816,31 +859,23 @@ void MainWindow::rebuildLibraryCards() {
         }
         if (ok) visible.append(&item);
     }
+    for (auto it = m_cards.constBegin(); it != m_cards.constEnd(); ++it) it.value()->hide();
+    m_visibleCardCount = visible.size();
     if (visible.isEmpty()) {
-        m_libraryScroll->setWidget(nullptr);
         m_libraryStack->setCurrentWidget(m_emptyPage);
         updateEmptyLibrary();
         updateLibraryHeader();
         return;
     }
-    auto *content = new QWidget();
-    content->setObjectName(QStringLiteral("cardsContent"));
-    content->setStyleSheet(QStringLiteral("QWidget#cardsContent { background: transparent; }"));
-    auto *grid = new QGridLayout(content);
-    grid->setContentsMargins(0, 0, 5, 2);
-    grid->setHorizontalSpacing(9);
-    grid->setVerticalSpacing(9);
-    grid->setColumnStretch(0, 1);
-    grid->setColumnStretch(1, 1);
     for (int i = 0; i < visible.size(); ++i) {
-        auto *card = new WallpaperCard(*visible.at(i), content);
-        card->setSelected(visible.at(i)->key == m_selectedKey);
-        connect(card, &WallpaperCard::clicked, this, &MainWindow::onCardClicked);
-        grid->addWidget(card, i / 2, i % 2, Qt::AlignTop);
-        m_cards.insert(visible.at(i)->key, card);
+        WallpaperCard *card = m_cards.value(visible.at(i)->key, nullptr);
+        if (!card) continue;
+        m_cardsGrid->addWidget(card, i / 2, i % 2, Qt::AlignTop);
+        card->show();
     }
-    grid->setRowStretch((visible.size() + 1) / 2, 1);
-    m_libraryScroll->setWidget(content);
+    m_gridRowStretch = (visible.size() + 1) / 2;
+    m_cardsGrid->setRowStretch(m_gridRowStretch, 1);
+    m_cardsContent->updateGeometry();
     m_libraryStack->setCurrentWidget(m_libraryScroll);
     updateEmptyLibrary();
     updateSelectionVisuals();
@@ -850,7 +885,7 @@ void MainWindow::rebuildLibraryCards() {
 void MainWindow::updateLibraryHeader() {
     if (!m_countLabel) return;
     const bool filtered = !m_searchText.trimmed().isEmpty() || m_filterId != kFilterAll;
-    if (filtered) m_countLabel->setText(QStringLiteral("显示 %1 / %2 张").arg(m_cards.size()).arg(m_items.size()));
+    if (filtered) m_countLabel->setText(QStringLiteral("显示 %1 / %2 张").arg(m_visibleCardCount).arg(m_items.size()));
     else m_countLabel->setText(QStringLiteral("%1 张").arg(m_items.size()));
     m_countLabel->setToolTip(QStringLiteral("可播放 %1 张 · 需留意 %2 张 · 已阻止 %3 张")
         .arg(lw::playableCount(m_items))
@@ -1020,44 +1055,50 @@ void MainWindow::updateSecurityBox() {
 void MainWindow::updateEngineButtons() {
     const lw::WallpaperItem *item = selectedItem();
     if (!m_applyBtn) return;
+    QString text, tip;
+    LineIcon icon = LineIcon::Play;
+    bool enabled = true;
+    bool openEnabled = true;
     if (!item) {
-        m_applyBtn->setText(QStringLiteral("选择壁纸后应用"));
-        m_applyBtn->setIcon(lineIcon(LineIcon::Play, Theme::accentInk(), 16));
-        m_applyBtn->setEnabled(false);
-        m_applyBtn->setToolTip(QString());
-        m_openBtn->setEnabled(false);
-        return;
-    }
-    m_openBtn->setEnabled(true);
-    m_applyBtn->setEnabled(true);
-    if (item->report.level == lw::ScanLevel::Blocked) {
-        m_applyBtn->setText(QStringLiteral("已阻止 · 无法设为壁纸"));
-        m_applyBtn->setIcon(lineIcon(LineIcon::Lock, Theme::accentInk(), 16));
-        m_applyBtn->setEnabled(false);
-        m_applyBtn->setToolTip(QStringLiteral("高风险内容不会交给播放内核；详细原因见上方安全检查。"));
+        text = QStringLiteral("选择壁纸后应用");
+        icon = LineIcon::Play;
+        enabled = false;
+        openEnabled = false;
+    } else if (item->report.level == lw::ScanLevel::Blocked) {
+        text = QStringLiteral("已阻止 · 无法设为壁纸");
+        icon = LineIcon::Lock;
+        enabled = false;
+        tip = QStringLiteral("高风险内容不会交给播放内核；详细原因见上方安全检查。");
     } else if (item->report.level == lw::ScanLevel::Unscanned) {
-        m_applyBtn->setText(QStringLiteral("等待安全检查完成"));
-        m_applyBtn->setIcon(lineIcon(LineIcon::Timer, Theme::accentInk(), 16));
-        m_applyBtn->setEnabled(false);
-        m_applyBtn->setToolTip(QString());
+        text = QStringLiteral("等待安全检查完成");
+        icon = LineIcon::Timer;
+        enabled = false;
     } else if (!item->isPlayableKind()) {
-        m_applyBtn->setText(QStringLiteral("此类型暂不支持播放"));
-        m_applyBtn->setIcon(lineIcon(LineIcon::Lock, Theme::accentInk(), 16));
-        m_applyBtn->setEnabled(false);
-        m_applyBtn->setToolTip(QStringLiteral("当前支持图片、GIF、视频、场景与网页壁纸；Live2D、预设或未知类型会被拦截。"));
+        text = QStringLiteral("此类型暂不支持播放");
+        icon = LineIcon::Lock;
+        enabled = false;
+        tip = QStringLiteral("当前支持图片、GIF、视频、场景与网页壁纸；Live2D、预设或未知类型会被拦截。");
     } else if (item->key == m_settings.activeKey && m_engine->isActive() && !m_pausedByFullscreen) {
-        m_applyBtn->setText(QStringLiteral("正在桌面播放"));
-        m_applyBtn->setIcon(lineIcon(LineIcon::Check, Theme::accentInk(), 16));
-        m_applyBtn->setToolTip(QStringLiteral("当前壁纸正在桌面循环播放；点击可重新启动。"));
+        text = QStringLiteral("正在桌面播放");
+        icon = LineIcon::Check;
+        tip = QStringLiteral("当前壁纸正在桌面循环播放；点击可重新启动。");
     } else if (item->key == m_settings.activeKey && m_engineFailed) {
-        m_applyBtn->setText(QStringLiteral("重试播放"));
-        m_applyBtn->setIcon(lineIcon(LineIcon::Play, Theme::accentInk(), 16));
-        m_applyBtn->setToolTip(QStringLiteral("上一次启动失败，点击重试。"));
+        text = QStringLiteral("重试播放");
+        icon = LineIcon::Play;
+        tip = QStringLiteral("上一次启动失败，点击重试。");
     } else {
-        m_applyBtn->setText(QStringLiteral("设为桌面壁纸"));
-        m_applyBtn->setIcon(lineIcon(LineIcon::Play, Theme::accentInk(), 16));
-        m_applyBtn->setToolTip(QStringLiteral("立即在桌面图标下方开始播放这张壁纸，并重新开始轮播计时。"));
+        text = QStringLiteral("设为桌面壁纸");
+        icon = LineIcon::Play;
+        tip = QStringLiteral("立即在桌面图标下方开始播放这张壁纸，并重新开始轮播计时。");
     }
+    if (m_openBtn->isEnabled() != openEnabled) m_openBtn->setEnabled(openEnabled);
+    const QString signature = QStringLiteral("%1|%2|%3|%4").arg(static_cast<int>(icon)).arg(enabled ? 1 : 0).arg(text, tip);
+    if (signature == m_applyButtonSignature) return;
+    m_applyButtonSignature = signature;
+    m_applyBtn->setText(text);
+    m_applyBtn->setIcon(lineIcon(icon, Theme::accentInk(), 16));
+    m_applyBtn->setEnabled(enabled);
+    m_applyBtn->setToolTip(tip);
 }
 
 qint64 MainWindow::intervalMs() const {
@@ -1106,16 +1147,21 @@ void MainWindow::updateStatusUi() {
         pill = QStringLiteral("● 待命");
         nowStatus = QStringLiteral("壁纸已就绪 · 等待播放");
     }
-    m_statusPill->setText(pill);
-    m_statusPill->setStyleSheet(QStringLiteral("QLabel#statusPill { background-color: %1; color: %2; border: 1px solid %3; border-radius: 15px; padding: 0 13px; }").arg(pillBg, pillFg, pillBd));
-    m_nowDot->setStyleSheet(QStringLiteral("color: %1;").arg(dotColor));
-    m_nowTitle->setText(shortTitle(nowTitleText, 20));
-    m_nowTitle->setToolTip(nowTitleText);
-    m_nowStatus->setText(nowStatus);
-    m_nowStatus->setToolTip(nowStatus);
+    // The countdown refreshes once per second; only touch widgets whose value actually changed.
+    if (m_statusPill->text() != pill) m_statusPill->setText(pill);
+    const QString pillStyle = QStringLiteral("QLabel#statusPill { background-color: %1; color: %2; border: 1px solid %3; border-radius: 15px; padding: 0 13px; }").arg(pillBg, pillFg, pillBd);
+    if (m_statusPill->styleSheet() != pillStyle) m_statusPill->setStyleSheet(pillStyle);
+    const QString dotStyle = QStringLiteral("color: %1;").arg(dotColor);
+    if (m_nowDot->styleSheet() != dotStyle) m_nowDot->setStyleSheet(dotStyle);
+    const QString nowTitle = shortTitle(nowTitleText, 20);
+    if (m_nowTitle->text() != nowTitle) m_nowTitle->setText(nowTitle);
+    if (m_nowTitle->toolTip() != nowTitleText) m_nowTitle->setToolTip(nowTitleText);
+    if (m_nowStatus->text() != nowStatus) m_nowStatus->setText(nowStatus);
+    if (m_nowStatus->toolTip() != nowStatus) m_nowStatus->setToolTip(nowStatus);
     const int eligible = lw::playableCount(m_items);
     const bool hasActivePlayable = active && active->canApply();
-    m_nextBtn->setEnabled(eligible > (hasActivePlayable ? 1 : 0));
+    const bool nextEnabled = eligible > (hasActivePlayable ? 1 : 0);
+    if (m_nextBtn->isEnabled() != nextEnabled) m_nextBtn->setEnabled(nextEnabled);
 }
 
 void MainWindow::updatePlaybackUi() {
@@ -1193,13 +1239,13 @@ void MainWindow::hideLibraryOverlay() { if (m_busyOverlay) m_busyOverlay->hideOv
 
 void MainWindow::onSearchChanged(const QString &text) {
     m_searchText = text;
-    rebuildLibraryCards();
+    applyLibraryFilter();
     updateDetail();
 }
 
 void MainWindow::onFilterChanged(int id) {
     m_filterId = id;
-    rebuildLibraryCards();
+    applyLibraryFilter();
     updateDetail();
 }
 
