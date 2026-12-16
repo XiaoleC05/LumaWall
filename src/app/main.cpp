@@ -157,10 +157,11 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
     const bool autoNext = args.contains(QStringLiteral("--auto-next"));
     const bool autoPause = args.contains(QStringLiteral("--auto-pause"));
     const bool autoQuit = args.contains(QStringLiteral("--auto-quit"));
+    const bool autoTrayCycle = args.contains(QStringLiteral("--auto-tray-cycle"));
     const QString autoSearch = argValue(args, QStringLiteral("--auto-search"));
     const QString autoToggle = argValue(args, QStringLiteral("--auto-toggle"));
     if (exitAfter > 0) QTimer::singleShot(exitAfter, &app, &QCoreApplication::quit);
-    const bool hasAction = autoImport || !autoKey.isEmpty() || autoApply || autoDefender || autoNext || autoPause || autoQuit || !autoSearch.isEmpty() || !autoToggle.isEmpty();
+    const bool hasAction = autoImport || !autoKey.isEmpty() || autoApply || autoDefender || autoNext || autoPause || autoQuit || autoTrayCycle || !autoSearch.isEmpty() || !autoToggle.isEmpty();
     if (capturePath.isEmpty() && !hasAction) return;
 
     auto overlay = [&window]() -> BusyOverlay * { return window.findChild<BusyOverlay *>(); };
@@ -187,6 +188,22 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
         poll->start(200);
     };
     auto next = std::make_shared<std::function<void()>>();
+    if (autoTrayCycle) {
+        const QString cycleSearch = argValue(args, QStringLiteral("--auto-search"));
+        QTimer::singleShot(500, &window, [&window, cycleSearch, finish]() {
+            if (!cycleSearch.isEmpty()) {
+                if (auto *edit = window.findChild<QLineEdit *>(QStringLiteral("searchEdit"))) edit->setText(cycleSearch);
+            }
+            QTimer::singleShot(500, &window, [&window, finish]() {
+                window.close();
+                QTimer::singleShot(500, &window, [&window, finish]() {
+                    window.showAndActivate();
+                    QTimer::singleShot(1400, &window, finish);
+                });
+            });
+        });
+        return;
+    }
     *next = [&, autoKey, autoApply, autoDefender, autoNext, autoPause, autoQuit, autoSearch, autoToggle, finish, beginDefenderPoll]() {
         if (!autoKey.isEmpty()) QMetaObject::invokeMethod(&window, "onCardClicked", Q_ARG(QString, autoKey));
         if (autoQuit) {

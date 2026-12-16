@@ -113,6 +113,9 @@ private:
     void showLibraryOverlay(const QString &title, const QString &subtitle);
     void hideLibraryOverlay();
     void applyHwndTheme();
+    void ensureUiBuilt();
+    void tearDownUi();
+    void trimWorkingSet();
     void setupTray();
     void hideToTray();
     void showTrayHintOnce();
@@ -150,6 +153,7 @@ private:
     bool m_wasFullscreenPaused = false;
     QString m_lastCountdown;
     bool m_hwndStyled = false;
+    bool m_uiBuilt = false;
     bool m_quitting = false;
     bool m_autoStartOn = false;
     bool m_trayHintShown = false;

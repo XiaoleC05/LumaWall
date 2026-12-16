@@ -29,6 +29,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QProcess>
+#include <QPixmapCache>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QResizeEvent>
@@ -110,10 +111,6 @@ MainWindow::MainWindow(const QString &dataDir, const QString &engineDir, QWidget
     }
     m_autoStartOn = lw::autoStartEnabled();
 
-    buildUi();
-    rebuildLibraryCards();
-    updateDetail();
-
     m_playbackTimer = new QTimer(this);
     m_playbackTimer->setInterval(250);
     connect(m_playbackTimer, &QTimer::timeout, this, &MainWindow::onPlaybackTick);
@@ -127,7 +124,6 @@ MainWindow::MainWindow(const QString &dataDir, const QString &engineDir, QWidget
     m_memoryTimer = new QTimer(this);
     m_memoryTimer->setInterval(2000);
     connect(m_memoryTimer, &QTimer::timeout, this, &MainWindow::onMemoryTick);
-    m_memoryTimer->start();
 
     m_toastTimer = new QTimer(this);
     m_toastTimer->setSingleShot(true);
@@ -139,10 +135,6 @@ MainWindow::MainWindow(const QString &dataDir, const QString &engineDir, QWidget
     m_defenderWatcher = new QFutureWatcher<DefenderOutcome>(this);
     connect(m_defenderWatcher, &QFutureWatcher<DefenderOutcome>::finished, this, &MainWindow::onDefenderFinished);
     setupTray();
-
-    updatePlaybackUi();
-    updateMemoryUi();
-    updateStatusUi();
 
     QTimer::singleShot(380, this, [this, warnings = loaded.warnings]() {
         if (!warnings.isEmpty()) showToast(warnings.join(QStringLiteral("；")), QStringLiteral("warn"));
@@ -167,6 +159,7 @@ MainWindow::MainWindow(const QString &dataDir, const QString &engineDir, QWidget
             updateStatusUi();
         }
         updateMemoryUi();
+        if (!m_uiBuilt) trimWorkingSet();
     });
 }
 
@@ -177,7 +170,71 @@ MainWindow::~MainWindow() {
 
 QString MainWindow::dataDir() const { return m_store.dataDir(); }
 
+void MainWindow::ensureUiBuilt() {
+    if (m_uiBuilt) return;
+    buildUi();
+    m_uiBuilt = true;
+    if (m_searchEdit && !m_searchText.isEmpty()) {
+        QSignalBlocker block(m_searchEdit);
+        m_searchEdit->setText(m_searchText);
+    }
+    if (m_filterGroup && m_filterGroup->button(m_filterId)) m_filterGroup->button(m_filterId)->setChecked(true);
+    rebuildLibraryCards();
+    if (m_memoryTimer && !m_memoryTimer->isActive()) m_memoryTimer->start();
+    updatePlaybackUi();
+    updateDetail();
+    updateMemoryUi();
+    updateStatusUi();
+}
+
+void MainWindow::tearDownUi() {
+    if (m_memoryTimer) m_memoryTimer->stop();
+    if (m_toastTimer) m_toastTimer->stop();
+    m_cards.clear();
+    m_cardsContent = nullptr;
+    m_cardsGrid = nullptr;
+    m_visibleCardCount = 0;
+    m_gridRowStretch = -1;
+    m_applyButtonSignature.clear();
+    m_lastCountdown.clear();
+    m_presetChips.clear();
+    if (m_filterGroup) {
+        delete m_filterGroup;
+        m_filterGroup = nullptr;
+    }
+    QWidget *old = takeCentralWidget();
+    m_uiBuilt = false;
+    m_statusPill = nullptr; m_addBtn = nullptr; m_importBtn = nullptr;
+    m_countLabel = nullptr; m_searchEdit = nullptr; m_libraryStack = nullptr; m_libraryScroll = nullptr;
+    m_emptyPage = nullptr; m_emptyIcon = nullptr; m_emptyTitle = nullptr; m_emptyText = nullptr;
+    m_emptyPrimary = nullptr; m_emptySecondary = nullptr;
+    m_preview = nullptr; m_detailTitle = nullptr; m_detailMeta = nullptr;
+    m_securityBox = nullptr; m_secBadge = nullptr; m_secSummary = nullptr; m_findingsLayout = nullptr;
+    m_secFoot = nullptr; m_defenderBtn = nullptr; m_applyBtn = nullptr; m_openBtn = nullptr;
+    m_playToggle = nullptr; m_autoToggle = nullptr; m_shuffleToggle = nullptr; m_fullscreenToggle = nullptr;
+    m_trayToggle = nullptr; m_autoStartToggle = nullptr;
+    m_nowTitle = nullptr; m_nowStatus = nullptr; m_nowDot = nullptr; m_nextBtn = nullptr;
+    m_intervalSpin = nullptr; m_memTotal = nullptr; m_memBreakdown = nullptr;
+    m_busyOverlay = nullptr; m_toast = nullptr;
+    m_hwndStyled = false;
+    if (old) {
+        old->hide();
+        delete old;
+    }
+    QPixmapCache::clear();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    trimWorkingSet();
+}
+
+void MainWindow::trimWorkingSet() {
+#ifdef Q_OS_WIN
+    // UI is hidden: hand its physical pages back to Windows until the window is reopened.
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
+}
+
 void MainWindow::showAndActivate() {
+    ensureUiBuilt();
     if (isMinimized()) showNormal(); else show();
     raise();
     activateWindow();
@@ -219,6 +276,7 @@ void MainWindow::hideToTray() {
     saveSettings();
     saveLibrary();
     hide();
+    tearDownUi();
     showTrayHintOnce();
 }
 
@@ -858,6 +916,7 @@ lw::WallpaperItem *MainWindow::selectedItem() {
 }
 
 void MainWindow::rebuildLibraryCards() {
+    if (!m_libraryScroll || !m_libraryStack || !m_emptyPage) return;
     // Library content or reports changed: drop the old card pool and build a fresh one.
     m_cards.clear();
     m_cardsGrid = nullptr;
@@ -892,6 +951,7 @@ void MainWindow::rebuildLibraryCards() {
 }
 
 void MainWindow::applyLibraryFilter() {
+    if (!m_libraryStack || !m_emptyPage) return;
     if (!m_cardsGrid || !m_cardsContent) {
         m_libraryStack->setCurrentWidget(m_emptyPage);
         updateEmptyLibrary();
@@ -981,6 +1041,7 @@ void MainWindow::updateSelectionVisuals() {
 }
 
 void MainWindow::updateDetail() {
+    if (!m_preview || !m_detailTitle || !m_detailMeta) return;
     const lw::WallpaperItem *item = selectedItem();
     m_preview->setItem(item);
     if (!item) {
@@ -1006,6 +1067,7 @@ void MainWindow::updateDetail() {
 }
 
 void MainWindow::updateSecurityBox() {
+    if (!m_securityBox || !m_findingsLayout || !m_secBadge || !m_secSummary) return;
     // Clear old finding rows.
     while (QLayoutItem *li = m_findingsLayout->takeAt(0)) {
         if (QWidget *w = li->widget()) w->deleteLater();
@@ -1173,6 +1235,7 @@ QString MainWindow::countdownText() const {
 }
 
 void MainWindow::updateStatusUi() {
+    if (!m_statusPill || !m_nowDot || !m_nowTitle || !m_nowStatus || !m_nextBtn) return;
     const lw::WallpaperItem *active = activeItem();
     const bool engineActive = m_engine && m_engine->isActive();
     QString pill, pillBg = QStringLiteral("#14201D"), pillFg = QStringLiteral("#A4BAB2"), pillBd = QStringLiteral("#243A33");
@@ -1254,7 +1317,7 @@ void MainWindow::updateIntervalChips() {
 void MainWindow::updateCountdownUi() { updateStatusUi(); }
 
 void MainWindow::updateMemoryUi() {
-    if (!m_memTotal) return;
+    if (!m_memTotal || !m_memBreakdown) return;
     const quint64 workerPid = (m_engine && m_engine->isActive() && m_engine->workerPid() > 0)
         ? static_cast<quint64>(m_engine->workerPid()) : 0;
     const lw::ProcessMemoryUsage mem = lw::sampleProcessMemory(static_cast<quint64>(QCoreApplication::applicationPid()), workerPid);
@@ -1269,7 +1332,10 @@ void MainWindow::updateMemoryUi() {
     m_memBreakdown->setToolTip(QStringLiteral("仅统计本程序与桌面渲染进程的专用工作集；不包含显卡驱动或系统共享缓存。"));
 }
 
-void MainWindow::onMemoryTick() { updateMemoryUi(); }
+void MainWindow::onMemoryTick() {
+    if (!m_uiBuilt || !isVisible()) return;
+    updateMemoryUi();
+}
 
 void MainWindow::saveSettings() {
     QString err;
@@ -1646,6 +1712,7 @@ void MainWindow::onPlaybackTick() {
             return;
         }
     }
+    if (!m_uiBuilt || !isVisible()) return;
     const QString cd = countdownText();
     if (cd != m_lastCountdown) {
         m_lastCountdown = cd;
