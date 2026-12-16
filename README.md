@@ -10,6 +10,7 @@ Windows 10/11 的轻量动态壁纸管理器：一个窗口完成本地导入、
 2. 首次打开点击右上角「一键导入 Steam 订阅」，只会导入 Wallpaper Engine 当前账号「已安装」里的工坊壁纸，并自动完成安全检查。
 3. 在左侧选壁纸，中间查看预览与安全检查，点击「设为桌面壁纸」。右侧设置轮播间隔、随机顺序和全屏暂停。
 4. 「添加本地」可添加图片、GIF、视频、HTML、`.pkg` 或带 `project.json` 的文件夹。
+5. 关闭窗口默认只隐藏到系统托盘，壁纸继续播放；右键托盘图标选择「退出 LumaWall」才会结束。右侧控制面板可切换「关闭窗口后留在托盘」和「开机自启动」。
 
 运行要求：Windows 10/11 x64；网页、GIF 与图片壁纸需要系统已安装 WebView2 Runtime（Windows 11 通常自带，Windows 10 可从微软官网获取）；视频由随包的 `libmpv-2.dll` 解码。
 
@@ -30,6 +31,9 @@ Windows 10/11 的轻量动态壁纸管理器：一个窗口完成本地导入、
 | 全屏暂停 | 检测到其他应用的全屏前台窗口时，结束隐藏渲染进程、释放其内存并暂停倒计时；退出全屏后自动重新启动当前壁纸并接着计时。 |
 | 无声音 | 场景、视频、网页全部以静音参数启动：`--mute`、`--volume 0`，WebView2 另带 `--mute-audio`。UI 不提供音量或音频设置。 |
 | 本地导入 | 支持多选文件与添加文件夹；读取本地 `project.json` 或按扩展名推断类型。 |
+| 托盘常驻 | 默认关闭窗口只隐藏到系统托盘，壁纸继续播放，轮播与全屏暂停照常工作；托盘菜单可「打开 LumaWall」/「退出 LumaWall」。关闭后界面按需销毁并释放物理工作集，再次打开时重建并恢复搜索、筛选与选中项。 |
+| 开机自启动 | 控制面板开关写入当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `LumaWall` 值，命令为 `"<当前 exe>" --autostart`；登录 Windows 后静默进入托盘并恢复上次壁纸，不弹出窗口。关闭开关会删除该值。 |
+| 单实例 | 同一数据目录只运行一个实例；再次双击快捷方式会在约 0.2–0.3 秒内唤醒已有窗口，不会重复创建托盘图标或播放 worker；`--autostart` 的重复请求不会打扰已隐藏的实例。 |
 | 持久化 | 设置与壁纸库保存在 `settings.json` / `library.json`；每次导入或复核后更新 `security-report.json`。重新打开会恢复上次使用的壁纸和计时设置。 |
 | 安全复核 | 导入时逐项执行离线静态检查；选中条目后可点击「Defender 复核」调用本机 Windows Defender 自定义扫描。不删除文件、不上传内容。 |
 
@@ -102,6 +106,17 @@ LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中
 
 搜索/筛选的槽耗时由 `--bench-ui` 测得；含事件循环重绘的端到端均值同样下降（177 项搜索 13.98→11.16 ms、筛选 12.40→8.36 ms）。导入实测以 `workshopcache.json` 的 35 个已安装项为准，进程 CPU 1.75–1.88 s→0.98 s。视频、图片、网页壁纸的渲染内存沿用 1.0.0 记录（界面约 40 MB、渲染约 72–102 MB），本次未改渲染内核，也未逐项重测。旧版“177 项导入加全部静态检查 2.8 秒”属于首版审计场景，1.0.1 的导入范围已改为当前账号已安装的 35 项。
 
+**1.1.0 托盘常驻续优化（同机实测）**
+
+| 场景 | 预构建 UI 仅隐藏（`37fe9b0`） | 1.1.0 | 变化 |
+| --- | ---: | ---: | ---: |
+| `--autostart` 空闲托盘（PrivateWS / PrivateBytes） | 28.2 / 32.2 MB | 0.34 / 6.66 MB | PrivateWS −98.8% |
+| `--autostart` 活动场景的 UI 进程 | 28.2 / 32.4 MB | 0.58 / 6.15 MB | PrivateWS −97.9%，worker 保持不变 |
+| 关闭窗口到托盘（关闭前可见 34.4 MB） | 36.9 / 41.3 MB | 2.77 / 37.44 MB | PrivateWS −92.5% |
+| 可见空闲窗口（新增两个开关后） | 35.7 / 40.3 MB | 35.8 / 40.4 MB | 持平 |
+
+托盘化通过「界面从未构建」或「关闭时销毁整个 centralWidget 并清空 QPixmapCache」实现；销毁后调用 `SetProcessWorkingSetSize(-1,-1)` 把物理页交还系统，所以 PrivateWS 大幅下降。Windows 堆会保留已释放的私有提交，关闭到托盘的 PrivateBytes 仍约 37 MB（空闲页可被换出）；重新打开界面时再按需复用。隐藏态 UI 进程 8 秒 CPU 增量低于计时精度，活动场景仍在后台静音渲染。完整方法、回归细节见 [性能复测](docs/performance.md)。
+
 运行中的 worker 在退出后会被清理：正常切换走 `CTRL_BREAK` 让 worker 自行关闭并恢复桌面；超时 1.5 秒则强制结束，并重新应用 Windows 桌面壁纸。应用加入 `KILL_ON_JOB_CLOSE` 的 Job Object，即使主程序崩溃也不会留下播放进程或 WebView2 子进程。
 
 ## 文件与构建
@@ -112,11 +127,11 @@ LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中
 | `dist\LumaWall\engine\` | 隐藏播放内核 `frame-tools.exe` 与 `libmpv-2.dll` |
 | `src\core\` | 数据模型、设置持久化、Steam/VDF 导入、静态安全检查、Defender 桥接、轮播选择 |
 | `src\app\` | Qt Widgets 单窗口 UI、后台播放进程管理、内存/全屏检测 |
-| `tests\test_main.cpp` | 核心单元测试（118 个断言检查） |
+| `tests\test_main.cpp` | 核心单元测试（126 个断言检查） |
 | `scripts\build.ps1` / `scripts\package.ps1` | 构建、测试、部署 Qt 运行时并打包 ZIP |
 | `docs\security-audit.md` | 177 项订阅的详细只读审计 |
 | `docs\research-renderer.md` | 两个候选渲染内核的实测对比与安全/许可评估 |
-| `docs\performance.md` | 1.0.1 内存与交互耗时 A/B 复测方法、结果与限制 |
+| `docs\performance.md` | 1.0.1 内存/交互 A/B 与 1.1.0 托盘常驻复测方法、结果与限制 |
 | `docs\screenshots\` | 本机运行截图 |
 | `third_party\frame-rust\` | 固定版本内核、许可证正文与来源哈希 |
 
@@ -128,14 +143,15 @@ build\lumawall_tests.exe
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 ```
 
-`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.0.1-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--auto-search <text>`、`--capture <png>`、`--bench-ui <json>`；这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。
+`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.1.0-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--auto-search <text>`、`--auto-toggle <objectName>`、`--auto-quit`、`--auto-tray-cycle`、`--capture <png>`、`--bench-ui <json>`；另有 `--autostart`/`--tray` 静默进托盘。这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。
 
 ## 已验证与未覆盖
 
 已在本机实际验证：
 
-- 118 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返、Steam 项目解析、Wallpaper Engine 已安装缓存解析与过滤、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告等。
+- 126 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返（含 closeToTray）、Steam 项目解析、Wallpaper Engine 已安装缓存解析与过滤、自启动命令与 HKCU Run 临时值往返、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告等。
 - 通过自动化驱动真实界面完成：空库引导、演示库 7 项渲染、177 项首版订阅导入与 1.0.1 按「已安装」导入 35 项、应用场景、视频、GIF、网页、阻止程序类条目、Defender 复核通过；1.0.1 回归覆盖重新导入、应用、暂停与 worker 清理。
+- 1.1.0 回归：UI 开关写入并移除 HKCU Run 启动项；`closeToTray=false` 关闭窗口正常退出；关闭到托盘后进程存活且二次启动 0.2–0.3 秒唤醒；托盘态可恢复活动场景 worker；隐藏态 1 分钟自动轮播成功切换；关闭到托盘时活动 worker 保持同一 PID，`--auto-quit` 退出后 worker 清理；重新打开后搜索 `4K` 仍为 6/35。
 - 真实桌面嵌入：worker 窗口 `FrameRustWallpaperWindow_1` 出现在 `Progman`/`WorkerW` 的 `SHELLDLL_DefView` 之后，没有可见的顶层播放窗口。
 - 轮播：将间隔设为 1 分钟后应用「极光山谷」，61 秒后自动切到下一项「流萤森林」，`settings.json` 的 `activeKey` 与日志均更新，退出码 0。
 - 全屏暂停：用另一个全屏窗口覆盖屏幕，2.5 秒内 worker 从 1 个变为 0 个；全屏关闭后 worker 自动恢复，应用退出后无残留。
@@ -145,9 +161,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 未覆盖或已知限制：
 
 - 177 项全部做了文件级静态审计，但只抽样播放了场景、视频、GIF、网页、预设等代表项；没有逐张观看全部 177 项。
-- 复杂场景的还原度与加载速度取决于第三方 frame-rust 内核。4K、多脚本、多效果场景可能跳过图层、与 Wallpaper Engine 画面存在差异，甚至加载很慢；遇到无响应的壁纸点「下一张」或关闭程序即可，LumaWall 会强制回收 worker、恢复 Windows 壁纸。
+- 复杂场景的还原度与加载速度取决于第三方 frame-rust 内核。4K、多脚本、多效果场景可能跳过图层、与 Wallpaper Engine 画面存在差异，甚至加载很慢；遇到无响应的壁纸点「下一张」，或从托盘菜单「退出 LumaWall」，程序会强制回收 worker、恢复 Windows 壁纸。
 - 3309112190 这个预设依赖的 4K 基础场景在本机实测持续高 CPU 运行超过 25 秒，`--seconds 8` 也未按预期退出；程序会在停止时等待 1.5 秒后强制终止它。它仍可尝试播放，但不建议在轻量场景使用。
-- 没有实现多显示器独立壁纸、锁屏壁纸、开机自启、托盘热键、播放列表编辑、壁纸商店在线下载或 Live2D；这些是有意省略的范围。
+- 未实现多显示器独立壁纸、锁屏壁纸、托盘全局热键、播放列表编辑、壁纸商店在线下载或 Live2D；这些是有意省略的范围。
 - 所有本机订阅视频为 MP4；其它编码/容器的视频依赖随包 libmpv 的解码支持，未逐格式测试。
 - 模板里的 `添加本地文件/文件夹` 原生对话框没有做自动化点击测试；其背后的导入与安全检查路径由单元测试覆盖。
 

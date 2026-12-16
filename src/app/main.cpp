@@ -274,13 +274,13 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("LumaWall"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("1.0.1"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("1.1.0"));
     QCoreApplication::setOrganizationName(QStringLiteral("LumaWall"));
     Theme::apply(app);
 
     const QStringList args = app.arguments();
     if (args.contains(QStringLiteral("--version"))) {
-        QMessageBox::information(nullptr, QStringLiteral("LumaWall"), QStringLiteral("LumaWall 1.0.1"));
+        QMessageBox::information(nullptr, QStringLiteral("LumaWall"), QStringLiteral("LumaWall 1.1.0"));
         return 0;
     }
     const QString dataDir = argValue(args, QStringLiteral("--data-dir")).isEmpty()

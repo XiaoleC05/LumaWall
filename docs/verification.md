@@ -1,6 +1,6 @@
 # LumaWall 验收记录
 
-本文件记录构建、单元测试、界面自动化和真实订阅库验证。前文是 1.0.0 首版验收记录，文末是 1.0.1 内存与性能优化的增量复测；所有结果来自本机 2026-12-17 的实测，数据目录只用于测试，不随发布包提供。
+本文件记录构建、单元测试、界面自动化和真实订阅库验证。前文是 1.0.0 首版验收记录及 1.0.1 性能优化复测，文末是 1.1.0 托盘常驻与开机自启动的增量验证；所有结果来自本机 2026-12-17 的实测，数据目录只用于测试，不随发布包提供。
 
 ## 测试环境
 
@@ -15,8 +15,8 @@
 最终发布包由 `scripts\package.ps1` 生成；归档路径与 SHA-256 见发布目录旁的 `dist\SHA256SUMS.txt`（不把归档自身的哈希写进归档内文档，避免循环依赖）。
 
 - `scripts\build.ps1`：CMake Release 配置与编译成功。
-- `build\lumawall_tests.exe`：`ALL TESTS PASSED checks=118 failures=0`（1.0.0 首版为 110 项，1.0.1 新增 8 项已安装缓存断言）。
-- 核心覆盖：Wallpapers 轮播跳过已阻止项、随机不选中当前项、单张不重复；静态扫描安全/警告/阻止；假 PE 伪装；脚本型壁纸阻断；网页外链与混淆；设置/库/扫描报告 JSON 往返；Steam 项目解析；Wallpaper Engine 已安装缓存解析与过滤（数字/字符串/路径 ID、损坏缓存）；预览/入口路径穿越拒绝；预设继承基础类型并合并扫描；本地图片/网页文件夹推断。
+- `build\lumawall_tests.exe`：`ALL TESTS PASSED checks=126 failures=0`（1.0.0 为 110 项，1.0.1 为 118 项，1.1.0 新增 8 项自启动/托盘设置断言）。
+- 核心覆盖：Wallpapers 轮播跳过已阻止项、随机不选中当前项、单张不重复；静态扫描安全/警告/阻止；假 PE 伪装；脚本型壁纸阻断；网页外链与混淆；设置/库/扫描报告 JSON 往返（含 closeToTray）；Steam 项目解析；Wallpaper Engine 已安装缓存解析与过滤（数字/字符串/路径 ID、损坏缓存）；自启动命令引号/路径与 HKCU Run 临时值写入/删除；预览/入口路径穿越拒绝；预设继承基础类型并合并扫描；本地图片/网页文件夹推断。
 - 无项目级 clang-format/lint 配置；使用 `-Wall -Wextra` 编译，无项目源码警告（测试文件有一处 `QFile::open` 返回值忽略警告，不影响结果）。
 
 ## 界面自动化证据
@@ -24,7 +24,7 @@
 应用自带以下开发参数，直接调用真实按钮对应的槽函数，截图来自 `window.grab()`，只抓取 LumaWall 窗口：
 
 ```powershell
-LumaWall.exe --data-dir <dir> [--auto-import] [--auto-key <key>] [--auto-apply] [--auto-defender] [--auto-search <text>] [--capture <png>] [--capture-delay <ms>] [--exit-after <ms>] [--bench-ui <json>]
+LumaWall.exe --data-dir <dir> [--auto-import] [--auto-key <key>] [--auto-apply] [--auto-defender] [--auto-search <text>] [--auto-toggle <objectName>] [--auto-quit] [--auto-tray-cycle] [--autostart] [--capture <png>] [--capture-delay <ms>] [--exit-after <ms>] [--bench-ui <json>]
 ```
 
 | 验证 | 结果 | 证据 |
@@ -86,3 +86,16 @@ Private WS 来自 `Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate`（MB）
 - **回归**：118 项单测通过；应用 `steam:2757590678` 成功启动并在退出后清理 worker；`--auto-pause` 停止播放并清理 worker；默认、搜索 `4K`（6/35）、无结果（0/35）、177 项搜索 `天气`（2/177）与活动播放截图检查通过。
 
 本轮未改 `frame-tools.exe`、`libmpv-2.dll` 与渲染参数；视频、图片/GIF、网页壁纸的渲染内存沿用首版记录，未逐类重测。
+
+## 1.1.0 托盘常驻与开机自启动复测
+
+内存方法、同机对照数据与限制见 [performance.md](performance.md) 的「1.1.0 托盘常驻、自启动与按需 UI 复测」；核心验证如下：
+
+- **构建与单测**：Release 构建无新增编译警告；`ALL TESTS PASSED checks=126 failures=0`。
+- **开机自启动**：`--auto-toggle autoStartToggle` 经真实 UI 开关槽写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LumaWall`，命令为 `"D:\05_Code\LumaWall\build\LumaWall.exe" --autostart`；再次切换后值被移除；写后校验由应用内 `setAutoStartEnabled` 完成。当前用户最终启动项使用 `dist\LumaWall\LumaWall.exe --autostart`。
+- **关闭到托盘**：`closeToTray` 默认 true 并成功持久化往返；点击窗口关闭后进程存活、窗口句柄归零并隐藏到托盘；`closeToTray=false` 时关闭窗口 6 秒内退出且退出码 0；托盘退出路径 `--auto-quit` 退出码 0。
+- **单实例唤醒**：关闭到托盘后再次启动同一数据目录，新进程约 222 ms 退出，原进程在 5 秒内重新出现主窗口（句柄非零）；`--autostart` 重复启动约 78–1116 ms 退出，且不会把已隐藏实例弹出窗口。不同 `--data-dir` 拥有独立单实例命名空间，测试互不干扰。
+- **隐藏启动与播放**：`--autostart` 不显示主窗口（句柄 0）且进程存活；带活动场景时可启动 `frame-tools` worker；隐藏态 1 分钟自动轮播在 60785 ms 从 `steam:2964778792` 切换到 `steam:3464637529`，日志产生 2 个 worker，退出后无残留。
+- **托盘播放连续性**：活动场景播放中关闭窗口到托盘，worker PID 18548 保持不变；再次启动同一数据目录唤醒窗口后仍是同一 worker、界面恢复；`--auto-quit` 退出后 worker 已清理。
+- **界面重建恢复**：关闭到托盘前搜索 `4K`（6/35），唤醒后通过 `--auto-tray-cycle` 抓图仍为搜索 `4K`、显示 6/35，筛选芯片、卡片、概览、详情与两个新开关布局正确；`--bench-ui` 重新跑通搜索/筛选/选择（select_runs=8）。
+- **内存**：`--autostart` 空闲托盘 PrivateWS 28.2→0.34 MB（PrivateBytes 32.2→6.66 MB）；关闭到托盘（关闭前可见 34.39 MB）→2.77 MB WS（原仅隐藏为 36.92 MB）；隐藏态活动场景 UI 0.58 MB + worker 进程树约 34.5–38.2 MB；隐藏态 8 秒 UI CPU 增量低于 15.6 ms 计时精度；可见空闲窗口 35.8 MB 与对照 35.7 MB 持平。

@@ -1,6 +1,6 @@
-# LumaWall 1.0.1 内存与性能复测
+# LumaWall 内存与性能复测
 
-本文件记录 1.0.1 相对 1.0.0（提交 `fabc9d0`）在本机同环境交替实测的结果、方法、样本量与限制。
+本文件记录 1.0.1 相对 1.0.0（提交 `fabc9d0`）的交互/内存 A/B 实测，以及 1.1.0 托盘常驻与开机自启动的内存复测；两组数据均来自同一台测试机。
 
 ## 环境与数据
 
@@ -100,9 +100,45 @@ build\LumaWall.exe --data-dir <全新临时目录> --auto-import --exit-after 60
 
 1.0.0 基线由 `git worktree add <dir> fabc9d0` 后叠加相同的 `--bench-ui` 驱动并编译得到；两次运行使用同一 Qt 运行时路径。原始每轮 JSON 与截图保存在测试机临时目录，不随发布包分发。
 
+## 1.1.0 托盘常驻、自启动与按需 UI 复测
+
+环境与上节相同。对照为 1.1.0 第一阶段提交 `37fe9b0`：已支持托盘/自启动/单实例，但界面仍在构造时预构建、关闭窗口只 `hide()`；优化后为 `e76b45a`（发布前仅再改版本号、文档与打包）。数据目录使用 `ui35` 副本，设 `activeKey=""`、`playbackEnabled=false`、`autoRotate=false`、`closeToTray=true`；活动场景用例设 `activeKey=steam:2964778792`、`playbackEnabled=true`、`autoRotate=false`。每个场景等待窗口/worker 稳定后采样，指标仍为同一系统快照的 PrivateWS / PrivateBytes（MB）。
+
+| 场景 | 对照：预构建 UI 仅隐藏（`37fe9b0`） | 1.1.0（`e76b45a`） | 变化 |
+| --- | ---: | ---: | ---: |
+| `--autostart` 空闲托盘（窗口从未显示） | 28.20 / 32.19 | 0.34 / 6.66 | PrivateWS −98.8% |
+| `--autostart` 活动场景（仅 UI 进程） | 28.23 / 32.36 | 0.58 / 6.15 | PrivateWS −97.9% |
+| 关闭窗口到托盘（关闭前可见 34.39 / 38.68） | 36.92 / 41.27 | 2.77 / 37.44 | PrivateWS −92.5% |
+| 可见空闲窗口 | 35.67 / 40.34 | 35.82 / 40.43 | 基本持平（+0.15 MB） |
+
+说明：
+
+- 1.1.0 在界面从未显示时不调用 `buildUi`；关闭到托盘时销毁整个 `centralWidget`、卡片池与按钮组，清空 `QPixmapCache`，重置全部 UI 指针并停止内存/提示计时器，随后调用 `SetProcessWorkingSetSize(-1, -1)` 把不再使用的物理页交还系统。可见窗口新增两个开关后内存与对照持平。
+- 关闭到托盘后的 PrivateBytes 仍约 37 MB：这些是 Windows 堆保留的空闲私有提交（已被换出，不属于活动工作集），重新打开窗口时由新界面按需复用。唤醒后立即用 `window.grab()` 截图时界面读数为 13 MB，继续操作/重绘会按需回涨；`--auto-tray-cycle` 截图确认搜索 `4K` 保持 6/35。
+- 活动场景隐藏态 UI 0.6 MB，worker 进程树实测 34.5–38.2 MB（随场景加载与系统裁剪波动）；关闭到托盘后 worker PID（实测 18548）保持不变并继续播放，`--auto-quit` 退出码 0 且 worker 清理干净。
+- 隐藏态开启倒计时时 UI CPU 8 秒增量低于 15.6 ms 计时精度（记为 0.00 s）；此前可见倒计时口径为 0.052 s/8 s。可见界面 `--bench-ui` 单轮 sanity（ui35）：`search_slot` 0.80 ms、`filter_slot` 0.78 ms，与 1.0.1 结果一致。
+- 托盘关闭后重新打开窗口，原先选中的壁纸、搜索词、筛选与卡片状态恢复；`--auto-tray-cycle` 抓取的重建后截图与关闭前界面一致（仅内存读数变化）。
+
+本轮回归：`build/lumawall_tests.exe` 通过 126 项断言（新增自启动命令/注册表临时值与 `closeToTray` 往返）；UI 开关写入 HKCU Run 的命令为 `"<build exe>" --autostart` 并能关闭移除；`closeToTray=false` 时关闭窗口正常退出；`--autostart` 二次启动约 78–1116 ms 内退出且不唤醒隐藏窗口；关闭到托盘后再次启动在约 222 ms 唤醒已有实例；隐藏态 1 分钟自动轮播在 60785 ms 切换（`steam:2964778792` → `steam:3464637529`），产生 2 个 worker 并在退出后清理。
+
+复现托盘相关场景：
+
+```powershell
+# 静默托盘启动（独立数据目录；--exit-after 只用于测试自动退出）
+build\LumaWall.exe --data-dir <独立数据目录> --autostart --exit-after 9000
+
+# 关闭到托盘 → 唤醒 → 重建界面并抓图（搜索态可选）
+build\LumaWall.exe --data-dir <独立数据目录> --auto-tray-cycle --auto-search 4K --capture <输出.png> --capture-delay 900
+
+# 通过真实 UI 开关路径切换自启动（会写/删 HKCU Run 的 LumaWall 值，验证后可用同命令切回）
+build\LumaWall.exe --data-dir <独立数据目录> --auto-toggle autoStartToggle --exit-after 3500
+```
+
 ## 限制
 
 - 单机、单显示器、少数轮次（内存 2–4 轮、交互 3 轮、CPU 3 轮、导入 2 轮）；工作集受 Windows 内存裁剪、输入法加载与后台应用影响，绝对数值不宜直接跨机器比较。
 - 纯槽耗时与含重绘耗时是两种口径，均已列出；实际体验还取决于 GPU 驱动与桌面合成。
 - 未改第三方 `frame-tools.exe`/`libmpv-2.dll`，因此视频、图片/GIF、网页壁纸的渲染内存与首版一致，本次没有逐类重测。
 - `workshopcache.json` 由 Wallpaper Engine 在启动时刷新；如刚订阅后未打开过 Wallpaper Engine，导入会按缓存中的旧集合处理，重新打开 Wallpaper Engine 后再导入即可更新。
+- 托盘态内存依赖 Windows 工作集裁剪；PrivateBytes（提交）不会因 `SetProcessWorkingSetSize` 降低，只是空闲页被换出。聚焦窗口的输入法模块加载、后台显卡驱动与内存压缩都会影响绝对值。
+- 1.1.0 未逐项重测视频、图片/GIF、网页等渲染内核内存；关闭到托盘/无 UI 时界面侧节省与场景无关。
