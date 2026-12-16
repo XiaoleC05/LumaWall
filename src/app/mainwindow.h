@@ -71,6 +71,8 @@ private:
         QStringList workshopRoots;
         QStringList warnings;
         int skipped = 0;
+        int filteredOut = 0;
+        bool installedFilterApplied = false;
         QString fatal;
     };
     struct DefenderOutcome {

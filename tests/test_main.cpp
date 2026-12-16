@@ -169,6 +169,30 @@ static void testImporter() {
         CHECK(preset.report.filesScanned >= 4, "preset scan covers base and preset dirs");
     }
 
+    // Wallpaper Engine installed cache: only status=installed entries are eligible; numeric, string
+    // and path-derived workshop ids are supported.
+    {
+        const QString cache = QDir(root).filePath("workshopcache.json");
+        writeFile(cache, QByteArray(R"JSON({"version":2,"wallpapers":[{"workshopid":100,"status":"installed"},{"workshopid":"200","status":"installed"},{"workshopid":300,"status":"uninstalled"},{"file":"D:/somewhere/431960/400/scene.pkg","status":"installed"},{"workshopid":401,"status":"installed","file":"D:/somewhere/431960/401/scene.pkg"}]})JSON"));
+        QSet<QString> installed;
+        QString cacheError;
+        CHECK(readInstalledWorkshopCache(cache, &installed, &cacheError), "installed cache parsed");
+        CHECK(installed.size() == 4 && installed.contains("100") && installed.contains("200") && installed.contains("400") && installed.contains("401") && !installed.contains("300"), "installed cache keeps only installed ids");
+        QSet<QString> keep; keep << "100" << "200" << "999";
+        ImportResult fr = importSteamWorkshop({workshop}, &keep);
+        CHECK(fr.items.size() == 2, "installed filter keeps only selected projects");
+        CHECK(fr.filteredOut == 7, "installed filter accounts for every other dir");
+        CHECK(fr.skipped == 0, "filtered dirs are not counted as invalid");
+        bool onlyExpected = true;
+        for (const auto &i : fr.items) onlyExpected &= (i.workshopId == "100" || i.workshopId == "200");
+        CHECK(onlyExpected, "filtered items match the installed ids");
+        QSet<QString> bad;
+        const QString badCache = QDir(root).filePath("bad_cache.json");
+        writeFile(badCache, QByteArray("{not json"));
+        CHECK(!readInstalledWorkshopCache(badCache, &bad, &cacheError) && bad.isEmpty(), "broken cache rejected and cleared");
+        CHECK(!readInstalledWorkshopCache(QDir(root).filePath("missing_cache.json"), &bad, &cacheError), "missing cache rejected");
+    }
+
     // Local import: single and directory.
     const QString localPng = QDir(root).filePath("local_cat.png");
     writeFile(localPng, QByteArray("\x89PNG\r\n\x1a\n", 8));

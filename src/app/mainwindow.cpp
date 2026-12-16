@@ -1261,8 +1261,12 @@ void MainWindow::onImportSteam() {
         ImportOutcome out;
         const lw::ImportResult res = lw::importSteamWorkshop();
         out.libraries = res.libraries; out.workshopRoots = res.workshopRoots; out.warnings = res.warnings; out.skipped = res.skipped;
+        out.filteredOut = res.filteredOut; out.installedFilterApplied = res.installedFilterApplied;
         if (res.items.isEmpty()) {
-            out.fatal = res.workshopRoots.isEmpty() ? QStringLiteral("没有找到 Wallpaper Engine 的创意工坊目录。请确认 Steam 已安装 Wallpaper Engine 并下载了订阅内容。") : QStringLiteral("创意工坊目录里没有可导入的壁纸项目。");
+            if (res.installedFilterApplied && res.filteredOut > 0)
+                out.fatal = QStringLiteral("Wallpaper Engine「已安装」里没有可导入的工坊壁纸（已忽略 %1 个未安装项目）。").arg(res.filteredOut);
+            else
+                out.fatal = res.workshopRoots.isEmpty() ? QStringLiteral("没有找到 Wallpaper Engine 的创意工坊目录。请确认 Steam 已安装 Wallpaper Engine 并下载了订阅内容。") : QStringLiteral("创意工坊目录里没有可导入的壁纸项目。");
             return out;
         }
         out.items.reserve(res.items.size());
@@ -1322,6 +1326,11 @@ void MainWindow::onImportFinished() {
     if (caution > 0) msg += QStringLiteral(" · 需留意 %1 张").arg(caution);
     if (blocked > 0) msg += QStringLiteral(" · 已阻止 %1 张").arg(blocked);
     if (out.skipped > 0) msg += QStringLiteral("（跳过 %1 个无效项）").arg(out.skipped);
+    if (out.installedFilterApplied) {
+        if (out.filteredOut > 0) msg += QStringLiteral(" · 已按「已安装」忽略 %1 项").arg(out.filteredOut);
+    } else if (!out.warnings.isEmpty()) {
+        msg += QStringLiteral(" · ") + out.warnings.first();
+    }
     showToast(msg, blocked > 0 ? QStringLiteral("warn") : QStringLiteral("info"));
 }
 

@@ -5,8 +5,10 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSet>
@@ -392,7 +394,49 @@ QStringList findWorkshopRoots(const QStringList &librariesIn) {
     return out;
 }
 
-ImportResult importSteamWorkshop(const QStringList &overrideRoots) {
+bool readInstalledWorkshopCache(const QString &cachePath, QSet<QString> *ids, QString *error) {
+    if (ids) ids->clear();
+    QFile file(cachePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("无法读取 %1").arg(cachePath);
+        return false;
+    }
+    QJsonParseError parseError{};
+    const QJsonDocument doc = QJsonDocument::fromJson(file.read(16 * 1024 * 1024), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject() ||
+        !doc.object().value(QStringLiteral("wallpapers")).isArray()) {
+        if (error) *error = QStringLiteral("已安装列表格式无效：%1").arg(cachePath);
+        return false;
+    }
+    QSet<QString> out;
+    static const QRegularExpression pathId(QStringLiteral("(?:^|/)431960/([0-9]+)/"));
+    for (const QJsonValue &value : doc.object().value(QStringLiteral("wallpapers")).toArray()) {
+        if (!value.isObject()) continue;
+        const QJsonObject entry = value.toObject();
+        if (entry.value(QStringLiteral("status")).toString() != QLatin1String("installed")) continue;
+        QString id;
+        const QJsonValue rawId = entry.value(QStringLiteral("workshopid"));
+        if (rawId.isString()) id = rawId.toString().trimmed();
+        else if (rawId.isDouble()) id = QString::number(static_cast<qint64>(rawId.toDouble()));
+        if (id.isEmpty()) {
+            const QRegularExpressionMatch m = pathId.match(entry.value(QStringLiteral("file")).toString());
+            if (m.hasMatch()) id = m.captured(1);
+        }
+        if (!id.isEmpty() && id != QLatin1String("0")) out.insert(id);
+    }
+    if (ids) *ids = out;
+    return true;
+}
+
+static QString findInstalledCache(const QStringList &libraries) {
+    for (const QString &library : libraries) {
+        const QString path = QDir(library).filePath(QStringLiteral("steamapps/common/wallpaper_engine/bin/workshopcache.json"));
+        if (QFileInfo(path).isFile()) return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    }
+    return QString();
+}
+
+ImportResult importSteamWorkshop(const QStringList &overrideRoots, const QSet<QString> *installedFilter) {
     ImportResult out;
     out.libraries = findSteamLibraries();
     out.workshopRoots = overrideRoots.isEmpty() ? findWorkshopRoots(out.libraries) : overrideRoots;
@@ -400,12 +444,30 @@ ImportResult importSteamWorkshop(const QStringList &overrideRoots) {
         out.warnings << QStringLiteral("没有找到 Wallpaper Engine 创意工坊目录");
         return out;
     }
+    QSet<QString> filter;
+    bool hasFilter = installedFilter != nullptr;
+    if (installedFilter) filter = *installedFilter;
+    else if (overrideRoots.isEmpty()) {
+        const QString cachePath = findInstalledCache(out.libraries);
+        if (cachePath.isEmpty()) {
+            out.warnings << QStringLiteral("未找到 Wallpaper Engine 已安装列表，已回退为导入全部本地工坊项目");
+        } else {
+            QString error;
+            if (readInstalledWorkshopCache(cachePath, &filter, &error)) {
+                hasFilter = true;
+                out.installedFilterApplied = true;
+            } else {
+                out.warnings << QStringLiteral("无法读取 Wallpaper Engine 已安装列表，已回退为导入全部本地工坊项目：%1").arg(error);
+            }
+        }
+    }
     QSet<QString> seen;
     for (const QString &root : out.workshopRoots) {
         const QFileInfoList dirs = QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
         for (const QFileInfo &d : dirs) {
             const QString id = d.fileName();
             if (seen.contains(id)) continue;
+            if (hasFilter && !filter.contains(id)) { ++out.filteredOut; continue; }
             if (!QFileInfo::exists(QDir(d.absoluteFilePath()).filePath(QStringLiteral("project.json")))) {
                 out.skipped++;
                 continue;
