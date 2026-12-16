@@ -1,0 +1,11 @@
+# 本地构建与运行产物
+/build/
+/demo-data/
+*.log
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+*.user
+Thumbs.db
+.DS_Store

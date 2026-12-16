@@ -1,0 +1,151 @@
+# LumaWall 轻壁
+
+Windows 10/11 的轻量动态壁纸管理器：一个窗口完成本地导入、Steam 已订阅壁纸一键导入、安全检查、定时轮播和桌面播放控制，全程无音频输出。
+
+![LumaWall 主界面](docs/screenshots/library.png)
+
+## 立即运行
+
+1. 双击 `dist\LumaWall\LumaWall.exe`。免安装、不需要管理员权限。
+2. 首次打开点击右上角「一键导入 Steam 订阅」，几秒后壁纸库会出现本机已下载的 Wallpaper Engine 订阅壁纸。
+3. 在左侧选壁纸，中间查看预览与安全检查，点击「设为桌面壁纸」。右侧设置轮播间隔、随机顺序和全屏暂停。
+4. 「添加本地」可添加图片、GIF、视频、HTML、`.pkg` 或带 `project.json` 的文件夹。
+
+运行要求：Windows 10/11 x64；网页、GIF 与图片壁纸需要系统已安装 WebView2 Runtime（Windows 11 通常自带，Windows 10 可从微软官网获取）；视频由随包的 `libmpv-2.dll` 解码。
+
+用户数据、壁纸库、扫描报告和日志位于 `%LOCALAPPDATA%\LumaWall\`。可用 `--data-dir <目录>` 指定独立数据目录，不会影响正式配置。
+
+![桌面播放状态](docs/screenshots/playing_scene.png)
+
+## 功能
+
+| 能力 | 实际行为 |
+| --- | --- |
+| 单一窗口 | 左侧壁纸库（搜索、按场景/视频/网页/图片/GIF/已阻止筛选）；中间预览、类型、工坊 ID、体积与安全结果；右侧播放开关、下一张、间隔、随机、全屏暂停与实时内存。没有第二个控制窗口。 |
+| 支持的壁纸 | 静态图片（PNG/JPG/JPEG/BMP/WebP）、GIF、视频（MP4/WebM/MKV/MOV/AVI 等由 libmpv 解码）、Wallpaper Engine 场景（`scene.pkg`，含工坊预设的叠加）、网页壁纸（HTML/CSS/JS）。 |
+| 阻止的类型 | Wallpaper Engine 的「应用程序」类壁纸（`.exe` 等）一律只导入、检查、列出，不执行，也不能设为壁纸；Live2D、未知类型与未通过静态检查的条目不可应用。 |
+| 一键导入 | 读取 Steam 注册表路径与 `steamapps/libraryfolders.vdf`，扫描所有库中的 `steamapps/workshop/content/431960/<id>/project.json`。只读取本机已下载内容，不登录 Steam、不调用 Steam Web API、不联网下载。 |
+| 轮播 | 间隔 1–1440 分钟，快捷按钮 15 分钟 / 30 分钟 / 1 小时 / 2 小时。应用壁纸后按间隔倒计时；修改间隔后从当前时刻重新计时；关闭自动轮播不计时；手动「下一张」立即切换并重置计时。 |
+| 随机与顺序 | 「随机顺序」开启时从所有可播放壁纸里随机选一张（不会重复当前）；关闭后按库中顺序轮播。不可播放或已阻止的壁纸会被跳过。 |
+| 全屏暂停 | 检测到其他应用的全屏前台窗口时，结束隐藏渲染进程、释放其内存并暂停倒计时；退出全屏后自动重新启动当前壁纸并接着计时。 |
+| 无声音 | 场景、视频、网页全部以静音参数启动：`--mute`、`--volume 0`，WebView2 另带 `--mute-audio`。UI 不提供音量或音频设置。 |
+| 本地导入 | 支持多选文件与添加文件夹；读取本地 `project.json` 或按扩展名推断类型。 |
+| 持久化 | 设置与壁纸库保存在 `settings.json` / `library.json`；每次导入或复核后更新 `security-report.json`。重新打开会恢复上次使用的壁纸和计时设置。 |
+| 安全复核 | 导入时逐项执行离线静态检查；选中条目后可点击「Defender 复核」调用本机 Windows Defender 自定义扫描。不删除文件、不上传内容。 |
+
+## 安全模型
+
+LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中的程序**。
+
+| 检查层 | 做什么 | 结果如何影响播放 |
+| --- | --- | --- |
+| 文件类型 | 识别 `.exe/.dll/.scr/.com/.pif/.msi/.lnk/.bat/.cmd/.ps1/.vbs/.vbe/.wsf/.wsh/.hta/.reg/.ahk/.jar` 等；对脚本和可执行扩展名分类。 | 可执行文件或可自动执行的脚本/快捷方式 → 整张壁纸「已阻止」，不能应用。 |
+| 魔数与伪装 | 检查文件头 PE（`MZ` + `e_lfanew` → `PE\0\0`）；对小于 4 MB 的媒体搜索嵌入 PE；符号链接跳过内容读取。 | 伪装成图片的视频/图片扩展名可执行文件 → 已阻止；媒体中嵌入 PE 头 → 需要留意并用 Defender 复核。 |
+| 脚本行为 | 扫描 HTML/JS 等脚本文本：编码或隐藏 PowerShell、`WScript.Shell`、远程脚本加载、`certutil`/`bitsadmin`、修改 Defender 排除项、`eval` 搭配解码或大段 Base64、十六进制混淆字符串表等。 | 命中危险调用 → 需要留意；仅命中普通混淆/外链也会提高风险等级。 |
+| 网页网络 | 所有网页壁纸都会提示「运行时可以访问网络」；脚本里出现外部 URL 时再单独列出主机。 | 网页壁纸一律为「需要留意」，允许应用；只对可信来源启用。 |
+| 工坊预设 | 预设目录与依赖的基础壁纸会一起接受静态检查。 | 预设一律提示兼容性/加载差异风险（需要留意），不会阻止。 |
+| Defender 复核 | 按需运行 `MpCmdRun.exe -Scan -ScanType 3 -File <壁纸目录> -DisableRemediation`，退出码 0 = 未发现威胁，2 = 检出威胁。 | 检出威胁 → 已阻止；若正在播放会立即停止并解除当前壁纸。其他错误显示为扫描异常。 |
+
+风险等级的含义：**未发现风险**（绿色，允许应用）；**需要留意**（琥珀色，允许应用，应阅读检查结果后决定）；**已阻止**（红色，应用按钮禁用，播放内核不会被启动）。所有检查都是离线静态规则加可选的本地 Defender，不调用云端接口、不上传壁纸。
+
+需要知道的边界：
+
+- 静态规则与 Defender 都不能证明壁纸绝对无害。
+- 场景壁纸的 SceneScript 由第三方渲染内核在独立 worker 进程的 QuickJS 运行时里执行，有时间/内存限制，未暴露文件、网络或命令 API；但它是进程内 JS 沙箱，不是操作系统安全边界。
+- 网页壁纸在 WebView2/Chromium 沙箱中运行，不能访问本机命令接口或壁纸目录之外的文件；当前播放内核**无法阻断其向外的网络请求**。LumaWall 因此把所有网页壁纸标为「需要留意」。
+- 图片/GIF 在内核的零 DLL 媒体路径中通过 WebView2 容器显示；它们不执行壁纸目录里的程序，但同样需要 WebView2 Runtime。
+- 程序类（`.exe`）壁纸直接「已阻止」，LumaWall 不提供放行按钮。
+
+## 已检查的本机订阅库
+
+对 `D:\07_Game\Steam\steamall\steamapps\workshop\content\431960` 的 177 个已订阅项目做了只读审计，全程没有运行壁纸中的任何程序或脚本。详细证据见 [静态安全审计报告](docs/security-audit.md)。
+
+| 项目 | 结果 |
+| --- | --- |
+| 总量 | 177 个项目 / 720 个文件 / 26,641,515,356 字节（24.812 GiB） |
+| 类型 | 场景 118（117 个 Scene + 1 个依赖基础场景的 Preset）、视频 56、网页 3 |
+| 直接执行载荷 | 顶层 0 个 exe/dll/scr/bat/cmd/ps1/vbs/lnk/hta/jar 等；全量字节检查未发现有效 PE/ELF/Mach-O/OLE/LNK 文件头 |
+| Scene 包 | 117 / 117 个 `scene.pkg` 解析成功；5,322 个包内条目无 `.exe/.dll/.js/.html`。51 个场景含 SceneScript，只导入 `WEColor`/`WEMath` 与引擎 API，无网络/命令/`eval`/动态 import |
+| LumaWall 静态检查 | 173 个未发现风险、4 个需要留意、0 个已阻止；全部 177 个可应用 |
+| Defender 复核 | 3 个网页、预设 3309112190、其基础场景 2902406982、示例场景 1155728109 均返回 0（未发现威胁）；其余项目只做了静态检查，未逐项跑 Defender |
+
+4 个「需要留意」的工坊 ID：
+
+| 工坊 ID | 类型 | 原因 | 置信度 |
+| --- | --- | --- | --- |
+| 884307090 | 网页 | 运行期向天气站点发起外联，返回字段直接拼入 `innerHTML`；包含休眠的远程脚本/`eval` 能力；另有 `.idea` 残留与零字节媒体。未发现窃密、命令执行或持久化载荷。 | 中高 |
+| 1828698678 | 网页 | 脚本高度混淆（至少 200 个十六进制转义 + `eval`），静态还原后访问维基百科 REST 接口并把远程 HTML 放入 `srcdoc` 渲染；未发现命令执行或数据回传。 | 中 |
+| 3818149086 | 网页 | 大段 Base64 数据与 Spine 运行时中的 `eval` 被规则命中；静态复核确认 Base64 是本地 PNG，`fetch` 只加载本地资源，无外链。主要因为网页运行时可能联网而保留提醒。 | 中 |
+| 3309112190 | 工坊预设 | 依赖基础场景 2902406982。预设本身只有配置/预览；但基础场景为 4K、155 段脚本、55 遍效果，实测加载很慢，不适合作为轻量首选。 | 高 |
+
+对 884307090、1828698678、3818149086 的 Defender 自定义扫描均为 0；Defender 在临时 EICAR 文本上验证可正确返回 2（审计过程记录，样本已删除）。应用内也可以对任意单个壁纸再点「Defender 复核」。
+
+## 内存与性能实测
+
+测试环境：Windows 11 x64、1920×1080、NVIDIA GeForce RTX 4070 SUPER、32 GB 内存，Release 构建。数值取自 `Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate`，即任务管理器风格的「专用工作集」；渲染值包含 worker 的 WebView2/conhost 子进程。
+
+| 状态 | 界面 | 桌面渲染 | 合计 | 备注 |
+| --- | ---: | ---: | ---: | --- |
+| 空库 / 只浏览壁纸库 | 35–44 MB | 0 | 35–44 MB | 打开 177 项壁纸库时约 44 MB |
+| 轻量场景 1155728109（1080p、30 FPS） | 37–39 MB | 14–15 MB | 约 52–54 MB | 原生 DX12，无 WebView2；稳定 30 FPS |
+| 图片 / GIF | 约 40 MB | 约 72 MB | 约 112 MB | 内核的零 DLL 媒体路径会起 WebView2 子进程 |
+| 1080p H.264 视频「青蓝」 | 40–42 MB | 约 102 MB | 约 142 MB | libmpv，D3D11VA 硬件解码，静音循环 |
+| 网页壁纸「潮汐流体」 | 37–45 MB | 72–87 MB | 约 117–124 MB | worker + WebView2 进程树 |
+
+其他实测：177 项订阅的导入加全部静态检查耗时 2.8 秒。复杂 4K 场景的内存和稳定性因场景而异；研究阶段另一个较重场景（3413921910）单 worker 专用工作集为 55–58 MB，并报告有 10 个图层被跳过。不要把这些数值理解为对所有工坊场景的承诺。
+
+运行中的 worker 在退出后会被清理：正常切换走 `CTRL_BREAK` 让 worker 自行关闭并恢复桌面；超时 1.5 秒则强制结束，并重新应用 Windows 桌面壁纸。应用加入 `KILL_ON_JOB_CLOSE` 的 Job Object，即使主程序崩溃也不会留下播放进程或 WebView2 子进程。
+
+## 文件与构建
+
+| 路径 | 用途 |
+| --- | --- |
+| `dist\LumaWall\LumaWall.exe` | 可直接运行的便携版入口 |
+| `dist\LumaWall\engine\` | 隐藏播放内核 `frame-tools.exe` 与 `libmpv-2.dll` |
+| `src\core\` | 数据模型、设置持久化、Steam/VDF 导入、静态安全检查、Defender 桥接、轮播选择 |
+| `src\app\` | Qt Widgets 单窗口 UI、后台播放进程管理、内存/全屏检测 |
+| `tests\test_main.cpp` | 核心单元测试（110 个断言检查） |
+| `scripts\build.ps1` / `scripts\package.ps1` | 构建、测试、部署 Qt 运行时并打包 ZIP |
+| `docs\security-audit.md` | 177 项订阅的详细只读审计 |
+| `docs\research-renderer.md` | 两个候选渲染内核的实测对比与安全/许可评估 |
+| `docs\screenshots\` | 本机运行截图 |
+| `third_party\frame-rust\` | 固定版本内核、许可证正文与来源哈希 |
+
+从源码重建（需要 CMake、Ninja、MinGW 13.1、Qt 6.11；本机分别位于 `D:\01_DevTools\QT\Tools` 与 `D:\01_DevTools\QT\6.11.0\mingw_64`，脚本可用环境变量 `LUMAWALL_QT_TOOLS`、`LUMAWALL_QT_PREFIX` 覆盖）：
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
+build\lumawall_tests.exe
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
+```
+
+`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.0.0-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--capture <png>`；这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。
+
+## 已验证与未覆盖
+
+已在本机实际验证：
+
+- 110 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返、Steam 项目解析、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告等。
+- 通过自动化驱动真实界面完成：空库引导、Web 演示库 7 项渲染、177 项真实订阅一键导入、应用场景、视频、GIF、网页、阻止程序类条目、Defender 复核通过。
+- 真实桌面嵌入：worker 窗口 `FrameRustWallpaperWindow_1` 出现在 `Progman`/`WorkerW` 的 `SHELLDLL_DefView` 之后，没有可见的顶层播放窗口。
+- 轮播：将间隔设为 1 分钟后应用「极光山谷」，61 秒后自动切到下一项「流萤森林」，`settings.json` 的 `activeKey` 与日志均更新，退出码 0。
+- 全屏暂停：用另一个全屏窗口覆盖屏幕，2.5 秒内 worker 从 1 个变为 0 个；全屏关闭后 worker 自动恢复，应用退出后无残留。
+- 正常关闭或切换时 worker 日志出现 `Clean shutdown complete`、`Stopped ... cleanly` 与 `EXIT code=0 status=normal`，没有残留 `frame-tools` 或 WebView2 子进程；模拟强制结束时 `FrameRust*` 窗口数为 0。
+- Defender 界面复核 1155728109 返回未发现威胁，并写入 `library.json` 的 `defender: clean`。
+
+未覆盖或已知限制：
+
+- 177 项全部做了文件级静态审计，但只抽样播放了场景、视频、GIF、网页、预设等代表项；没有逐张观看全部 177 项。
+- 复杂场景的还原度与加载速度取决于第三方 frame-rust 内核。4K、多脚本、多效果场景可能跳过图层、与 Wallpaper Engine 画面存在差异，甚至加载很慢；遇到无响应的壁纸点「下一张」或关闭程序即可，LumaWall 会强制回收 worker、恢复 Windows 壁纸。
+- 3309112190 这个预设依赖的 4K 基础场景在本机实测持续高 CPU 运行超过 25 秒，`--seconds 8` 也未按预期退出；程序会在停止时等待 1.5 秒后强制终止它。它仍可尝试播放，但不建议在轻量场景使用。
+- 没有实现多显示器独立壁纸、锁屏壁纸、开机自启、托盘热键、播放列表编辑、壁纸商店在线下载或 Live2D；这些是有意省略的范围。
+- 所有本机订阅视频为 MP4；其它编码/容器的视频依赖随包 libmpv 的解码支持，未逐格式测试。
+- 模板里的 `添加本地文件/文件夹` 原生对话框没有做自动化点击测试；其背后的导入与安全检查路径由单元测试覆盖。
+
+## 第三方与许可
+
+播放内核来自开源项目 [frame-rust](https://github.com/aliumutidiz/frame-rust) v2.1.1（MIT OR Apache-2.0），使用固定 tag 的官方 portable 发布包并核对了 SHA-256；随包的 `libmpv-2.dll` 为 LGPL-2.1-or-later，Symphonia 为 MPL-2.0。本项目不包含 frame-rust 的管理器 `frame-rust.exe`，只用其隐藏 worker `frame-tools.exe`。
+
+完整的版本、哈希、许可证全文、可替换 DLL 的说明在 `dist\LumaWall\licenses\frame-rust\ORIGIN.md`、`third_party\frame-rust\`。两个 PE 均未做 Authenticode 签名；如组织策略只允许签名二进制，请从上游源码自行构建 `frame-tools.exe` 并替换 `engine` 目录中的同名文件。
+
+LumaWall 自身没有联网代码、遥测、自动更新或安装器；它只在本机读写数据目录、Steam 壁纸目录和资源管理器位置。
