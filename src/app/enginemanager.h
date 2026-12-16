@@ -8,10 +8,13 @@
 
 namespace lw {
 
-// Private working set in bytes (Task Manager style), or 0 if unavailable.
-quint64 processPrivateWorkingSet(quint64 pid);
-// Sum of private working set for a process and all of its descendants.
-quint64 processTreePrivateWorkingSet(quint64 rootPid);
+struct ProcessMemoryUsage {
+    quint64 selfPrivateWorkingSet = 0;
+    quint64 workerTreePrivateWorkingSet = 0;
+};
+// One system process snapshot yields both the LumaWall UI footprint and the
+// worker process tree footprint. workerPid == 0 skips the tree lookup.
+ProcessMemoryUsage sampleProcessMemory(quint64 selfPid, quint64 workerPid = 0);
 // True when the foreground window is another process covering its entire monitor.
 bool foregroundIsFullscreen(quint32 *pidOut = nullptr);
 

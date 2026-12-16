@@ -53,8 +53,6 @@
 
 using lw::EngineManager;
 using lw::foregroundIsFullscreen;
-using lw::processPrivateWorkingSet;
-using lw::processTreePrivateWorkingSet;
 
 namespace {
 
@@ -1191,14 +1189,17 @@ void MainWindow::updateCountdownUi() { updateStatusUi(); }
 
 void MainWindow::updateMemoryUi() {
     if (!m_memTotal) return;
-    const quint64 appBytes = processPrivateWorkingSet(static_cast<quint64>(QCoreApplication::applicationPid()));
-    quint64 workerBytes = 0;
-    if (m_engine && m_engine->isActive() && m_engine->workerPid() > 0) workerBytes = processTreePrivateWorkingSet(static_cast<quint64>(m_engine->workerPid()));
-    quint64 total = appBytes + workerBytes;
-    m_memTotal->setText(total ? mbText(total) : QStringLiteral("— MB"));
+    const quint64 workerPid = (m_engine && m_engine->isActive() && m_engine->workerPid() > 0)
+        ? static_cast<quint64>(m_engine->workerPid()) : 0;
+    const lw::ProcessMemoryUsage mem = lw::sampleProcessMemory(static_cast<quint64>(QCoreApplication::applicationPid()), workerPid);
+    const quint64 appBytes = mem.selfPrivateWorkingSet;
+    const quint64 workerBytes = mem.workerTreePrivateWorkingSet;
+    const quint64 total = appBytes + workerBytes;
+    const QString totalText = total ? mbText(total) : QStringLiteral("— MB");
+    if (m_memTotal->text() != totalText) m_memTotal->setText(totalText);
     QString breakdown = QStringLiteral("界面 %1").arg(appBytes ? mbText(appBytes) : QStringLiteral("— MB"));
     breakdown += workerBytes ? QStringLiteral("  ·  桌面渲染 %1").arg(mbText(workerBytes)) : QStringLiteral("  ·  渲染未启动");
-    m_memBreakdown->setText(breakdown);
+    if (m_memBreakdown->text() != breakdown) m_memBreakdown->setText(breakdown);
     m_memBreakdown->setToolTip(QStringLiteral("仅统计本程序与桌面渲染进程的专用工作集；不包含显卡驱动或系统共享缓存。"));
 }
 

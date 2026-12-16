@@ -1,6 +1,7 @@
 #include "enginemanager.h"
 
 #include <QCoreApplication>
+#include <QByteArray>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -28,37 +29,51 @@ struct SystemProcessInfoLite {
     ULONG NumberOfThreads;
     LARGE_INTEGER WorkingSetPrivateSize;
 };
-#endif
+namespace {
+struct ProcessEntry {
+    quint64 pid = 0;
+    quint64 parent = 0;
+    quint64 privateWs = 0;
+};
 
-quint64 processPrivateWorkingSet(quint64 pid) {
-#ifdef Q_OS_WIN
+QVector<ProcessEntry> snapshotProcesses() {
+    QVector<ProcessEntry> entries;
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    if (!ntdll) return 0;
+    if (!ntdll) return entries;
     auto query = reinterpret_cast<NtQuerySystemInformationFn>(reinterpret_cast<void *>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
-    if (!query) return 0;
+    if (!query) return entries;
+    constexpr ULONG kSystemProcessInformation = 5;
     ULONG needed = 0;
-    query(5, nullptr, 0, &needed); // SystemProcessInformation
-    if (needed == 0) needed = 1024 * 1024;
-    QByteArray buffer(qMax<ULONG>(needed + 256 * 1024, 1024 * 1024), '\0');
-    ULONG returned = 0;
+    query(kSystemProcessInformation, nullptr, 0, &needed);
+    if (needed < 64 * 1024) needed = 1024 * 1024;
+    QByteArray buffer;
+    LONG status = -1;
     for (int attempt = 0; attempt < 4; ++attempt) {
-        const LONG st = query(5, buffer.data(), static_cast<ULONG>(buffer.size()), &returned);
-        if (st == 0) break;
-        buffer.resize(buffer.size() * 2);
+        buffer.resize(static_cast<int>(needed + 64 * 1024));
+        ULONG returned = 0;
+        status = query(kSystemProcessInformation, buffer.data(), static_cast<ULONG>(buffer.size()), &returned);
+        if (status == 0) break;
+        needed = qMax<ULONG>(needed * 2, 1024 * 1024);
     }
+    if (status != 0) return entries;
     const char *p = buffer.constData();
     const char *end = p + buffer.size();
-    while (p + sizeof(SystemProcessInfoLite) <= end) {
+    while (p + 96 <= end) {
         const auto *info = reinterpret_cast<const SystemProcessInfoLite *>(p);
-        const auto *next = p + info->NextEntryOffset;
-        // After the lite prefix: HardFaultCount, NumberOfThreadsHighWatermark, CycleTime,
-        // CreateTime, UserTime, KernelTime, ImageName, BasePriority, UniqueProcessId (on x64).
-        const ULONG_PTR pidValue = *reinterpret_cast<const ULONG_PTR *>(p + 80);
-        if (pidValue == pid) return static_cast<quint64>(info->WorkingSetPrivateSize.QuadPart);
-        if (info->NextEntryOffset == 0 || next <= p) break;
+        ProcessEntry e;
+        std::memcpy(&e.pid, p + 80, sizeof(e.pid));
+        std::memcpy(&e.parent, p + 88, sizeof(e.parent));
+        e.privateWs = static_cast<quint64>(info->WorkingSetPrivateSize.QuadPart);
+        entries.append(e);
+        if (info->NextEntryOffset == 0) break;
+        const char *next = p + info->NextEntryOffset;
+        if (next <= p || next > end) break;
         p = next;
     }
-    // Fallback: private commit.
+    return entries;
+}
+
+quint64 fallbackPrivateUsage(quint64 pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, static_cast<DWORD>(pid));
     if (!h) return 0;
     PROCESS_MEMORY_COUNTERS_EX pmc{};
@@ -66,59 +81,43 @@ quint64 processPrivateWorkingSet(quint64 pid) {
     const BOOL ok = GetProcessMemoryInfo(h, reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc), sizeof(pmc));
     CloseHandle(h);
     return ok ? static_cast<quint64>(pmc.PrivateUsage) : 0;
-#else
-    Q_UNUSED(pid);
-    return 0;
-#endif
 }
-
-quint64 processTreePrivateWorkingSet(quint64 rootPid) {
-    if (rootPid == 0) return 0;
-    const quint64 direct = processPrivateWorkingSet(rootPid);
-    if (direct == 0) return 0;
-#ifdef Q_OS_WIN
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    if (!ntdll) return direct;
-    auto query = reinterpret_cast<NtQuerySystemInformationFn>(reinterpret_cast<void *>(GetProcAddress(ntdll, "NtQuerySystemInformation")));
-    if (!query) return direct;
-    ULONG needed = 0;
-    query(5, nullptr, 0, &needed);
-    QByteArray buffer(qMax<ULONG>(needed + 512 * 1024, 1024 * 1024), '\0');
-    ULONG returned = 0;
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        if (query(5, buffer.data(), static_cast<ULONG>(buffer.size()), &returned) == 0) break;
-        buffer.resize(buffer.size() * 2);
-    }
-    struct Proc { quint64 pid; quint64 parent; quint64 ws; };
-    QVector<Proc> procs;
-    const char *p = buffer.constData();
-    const char *end = p + buffer.size();
-    while (p + 96 <= end) {
-        const auto *info = reinterpret_cast<const SystemProcessInfoLite *>(p);
-        quint64 pid = 0, parent = 0;
-        std::memcpy(&pid, p + 80, sizeof(pid));
-        std::memcpy(&parent, p + 88, sizeof(parent));
-        procs.append(Proc{pid, parent, static_cast<quint64>(info->WorkingSetPrivateSize.QuadPart)});
-        if (info->NextEntryOffset == 0) break;
-        const char *next = p + info->NextEntryOffset;
-        if (next <= p) break;
-        p = next;
-    }
-    QSet<quint64> included;
-    included.insert(rootPid);
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (const Proc &e : procs) {
-            if (!included.contains(e.pid) && included.contains(e.parent)) { included.insert(e.pid); changed = true; }
-        }
-    }
-    quint64 total = 0;
-    for (const Proc &e : procs) if (included.contains(e.pid)) total += e.ws;
-    return total > 0 ? total : direct;
-#else
-    return direct;
+} // namespace
 #endif
+
+ProcessMemoryUsage sampleProcessMemory(quint64 selfPid, quint64 workerPid) {
+    ProcessMemoryUsage out;
+#ifdef Q_OS_WIN
+    const QVector<ProcessEntry> entries = snapshotProcesses();
+    if (entries.isEmpty()) {
+        out.selfPrivateWorkingSet = fallbackPrivateUsage(selfPid);
+        out.workerTreePrivateWorkingSet = workerPid ? fallbackPrivateUsage(workerPid) : 0;
+        return out;
+    }
+    bool selfFound = false;
+    for (const ProcessEntry &e : entries) {
+        if (e.pid == selfPid) { out.selfPrivateWorkingSet = e.privateWs; selfFound = true; break; }
+    }
+    if (!selfFound) out.selfPrivateWorkingSet = fallbackPrivateUsage(selfPid);
+    if (workerPid != 0) {
+        QSet<quint64> included;
+        included.insert(workerPid);
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const ProcessEntry &e : entries) {
+                if (!included.contains(e.pid) && included.contains(e.parent)) { included.insert(e.pid); changed = true; }
+            }
+        }
+        quint64 total = 0;
+        for (const ProcessEntry &e : entries) if (included.contains(e.pid)) total += e.privateWs;
+        out.workerTreePrivateWorkingSet = total;
+    }
+#else
+    Q_UNUSED(selfPid);
+    Q_UNUSED(workerPid);
+#endif
+    return out;
 }
 
 bool foregroundIsFullscreen(quint32 *pidOut) {
