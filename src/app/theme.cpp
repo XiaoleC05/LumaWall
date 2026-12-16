@@ -6,6 +6,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
+#include <QPixmapCache>
 #include <QStyle>
 #include <QStyleFactory>
 #include <QWidget>
@@ -110,6 +111,8 @@ QString styleSheet() {
 
 void apply(QApplication &app) {
     app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    // Wallpaper covers are cached as exact-size thumbnails; keep the bitmap cache bounded so browsing a large library cannot grow it without limit.
+    QPixmapCache::setCacheLimit(6 * 1024);
     QPalette pal;
     pal.setColor(QPalette::Window, bg());
     pal.setColor(QPalette::WindowText, text());

@@ -5,6 +5,7 @@
 #include <QEnterEvent>
 #include <QFileInfo>
 #include <QFontMetrics>
+#include <QHash>
 #include <QImageReader>
 #include <QKeyEvent>
 #include <QLabel>
@@ -37,8 +38,14 @@ QPixmap rawCover(const QString &path, const QSize &target) {
     }
     QImage img = reader.read();
     if (img.isNull()) return QPixmap();
-    if (img.width() > target.width() * 2 || img.height() > target.height() * 2) {
-        img = img.scaled(target * 1.5, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    // Cache at the exact painted pixel size: decoding at 1.35× and keeping that bitmap wasted ~45% of the cache.
+    if (img.size() != target) {
+        img = img.scaled(target, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        if (img.size() != target) {
+            const int x = qMax(0, (img.width() - target.width()) / 2);
+            const int y = qMax(0, (img.height() - target.height()) / 2);
+            img = img.copy(x, y, target.width(), target.height());
+        }
     }
     QPixmap pm = QPixmap::fromImage(img);
     QPixmapCache::insert(cacheKey, pm);
@@ -129,6 +136,10 @@ QPixmap coverPixmap(const QString &path, const QSize &target, bool exactTarget) 
 }
 
 QPixmap lineIconPixmap(LineIcon icon, const QColor &color, int size) {
+    static QHash<QString, QPixmap> cache;
+    const QString cacheKey = QStringLiteral("%1|%2|%3").arg(static_cast<int>(icon)).arg(color.rgba(), 8, 16, QLatin1Char('0')).arg(size);
+    const auto hit = cache.constFind(cacheKey);
+    if (hit != cache.constEnd()) return hit.value();
     QPixmap pm(size, size);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
@@ -203,6 +214,8 @@ QPixmap lineIconPixmap(LineIcon icon, const QColor &color, int size) {
     case LineIcon::Alert: { L(0.50, 0.18, 0.50, 0.56); p.setBrush(color); p.setPen(Qt::NoPen); p.drawEllipse(QPointF(0.50 * s, 0.78 * s), 0.045 * s, 0.045 * s); p.setPen(pen); break; }
     case LineIcon::Plus: { L(0.50, 0.20, 0.50, 0.80); L(0.20, 0.50, 0.80, 0.50); break; }
     }
+    if (cache.size() >= 128) cache.clear();
+    cache.insert(cacheKey, pm);
     return pm;
 }
 
@@ -248,13 +261,15 @@ void ToggleSwitch::checkStateSet() {
 void ToggleSwitch::nextCheckState() { QAbstractButton::nextCheckState(); }
 
 // ---------------- WallpaperCard ----------------
-WallpaperCard::WallpaperCard(const lw::WallpaperItem &item, QWidget *parent) : QWidget(parent), m_item(item) {
+WallpaperCard::WallpaperCard(const lw::WallpaperItem &item, QWidget *parent)
+    : QWidget(parent), m_key(item.key), m_title(item.title), m_previewPath(item.previewPath),
+      m_kind(item.kind), m_level(item.report.level) {
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::StrongFocus);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setFixedHeight(150);
-    setToolTip(item.title);
-    setAccessibleName(QStringLiteral("%1，%2，%3").arg(item.title, item.typeLabel(), lw::scanLevelLabel(item.report.level)));
+    setToolTip(m_title);
+    setAccessibleName(QStringLiteral("%1，%2，%3").arg(m_title, lw::kindLabel(m_kind), lw::scanLevelLabel(m_level)));
     setAccessibleDescription(QStringLiteral("选择壁纸以查看详情"));
 }
 void WallpaperCard::setSelected(bool selected) { if (m_selected == selected) return; m_selected = selected; setAccessibleDescription(selected ? QStringLiteral("当前选中") : QStringLiteral("选择壁纸以查看详情")); update(); }
@@ -277,12 +292,12 @@ void WallpaperCard::paintEvent(QPaintEvent *) {
     QPainterPath thumbPath; thumbPath.addRoundedRect(thumb, 10, 10);
     p.save();
     p.setClipPath(thumbPath);
-    const QPixmap pm = coverPixmap(m_item.previewPath, QSize(int(thumb.width() * devicePixelRatioF()), int(thumb.height() * devicePixelRatioF())));
+    const QPixmap pm = coverPixmap(m_previewPath, QSize(int(thumb.width() * devicePixelRatioF()), int(thumb.height() * devicePixelRatioF())));
     if (!pm.isNull()) {
         QPixmap logical = pm; logical.setDevicePixelRatio(devicePixelRatioF());
         drawCover(p, thumb, logical);
     } else {
-        const QColor kc = Theme::kindColor(m_item.kind);
+        const QColor kc = Theme::kindColor(m_kind);
         QLinearGradient grad(thumb.topLeft(), thumb.bottomRight());
         grad.setColorAt(0.0, QColor(kc.red() / 4 + 0x0A, kc.green() / 4 + 0x12, kc.blue() / 4 + 0x10));
         grad.setColorAt(1.0, QColor(0x0B, 0x14, 0x12));
@@ -292,7 +307,7 @@ void WallpaperCard::paintEvent(QPaintEvent *) {
         p.setBrush(glow); p.setPen(Qt::NoPen); p.drawEllipse(thumb.adjusted(-20, -20, 20, 20));
         p.setFont(Theme::font(24, 700));
         QColor kc2 = kc; kc2.setAlpha(185); p.setPen(kc2);
-        p.drawText(thumb, Qt::AlignCenter, lw::kindShortLabel(m_item.kind));
+        p.drawText(thumb, Qt::AlignCenter, lw::kindShortLabel(m_kind));
     }
     // Soft bottom shade keeps overlays readable over bright previews.
     QLinearGradient shade(thumb.topLeft(), thumb.bottomLeft());
@@ -300,33 +315,33 @@ void WallpaperCard::paintEvent(QPaintEvent *) {
     p.fillRect(thumb, shade);
     p.restore();
 
-    const QColor kc = Theme::kindColor(m_item.kind);
-    drawPill(p, QPointF(thumb.left() + 7, thumb.top() + 7), lw::kindShortLabel(m_item.kind), Theme::accentInk(), kc, 10, 20);
-    if (m_item.report.level == lw::ScanLevel::Blocked) {
+    const QColor kc = Theme::kindColor(m_kind);
+    drawPill(p, QPointF(thumb.left() + 7, thumb.top() + 7), lw::kindShortLabel(m_kind), Theme::accentInk(), kc, 10, 20);
+    if (m_level == lw::ScanLevel::Blocked) {
         drawPill(p, QPointF(thumb.right() - 58, thumb.top() + 7), QStringLiteral("已阻止"), QColor(0xFF, 0xE9, 0xE9), QColor(0xC7, 0x3D, 0x46, 235), 10, 20);
     } else {
-        const QColor sc = Theme::levelColor(m_item.report.level);
+        const QColor sc = Theme::levelColor(m_level);
         const QPointF c(thumb.right() - 15, thumb.top() + 16);
         p.setPen(Qt::NoPen); p.setBrush(QColor(7, 16, 14, 190)); p.drawEllipse(c, 8, 8);
         p.setBrush(sc); p.drawEllipse(c, 4, 4);
     }
 
     const QRectF titleRect(pad + 3, thumb.bottom() + 9, width() - pad * 2 - 6, 36);
-    const QColor titleColor = m_item.report.level == lw::ScanLevel::Blocked ? QColor(0xE0, 0xA9, 0xA9) : (m_selected ? Theme::text() : QColor(0xDC, 0xE9, 0xE4));
-    drawElidedLines(p, titleRect, m_item.title, Theme::font(12, m_selected ? 600 : 500), titleColor, 2);
+    const QColor titleColor = m_level == lw::ScanLevel::Blocked ? QColor(0xE0, 0xA9, 0xA9) : (m_selected ? Theme::text() : QColor(0xDC, 0xE9, 0xE4));
+    drawElidedLines(p, titleRect, m_title, Theme::font(12, m_selected ? 600 : 500), titleColor, 2);
 }
 void WallpaperCard::mousePressEvent(QMouseEvent *e) { if (e->button() == Qt::LeftButton) { m_pressed = true; update(); e->accept(); } else QWidget::mousePressEvent(e); }
 void WallpaperCard::mouseReleaseEvent(QMouseEvent *e) {
     if (e->button() == Qt::LeftButton) {
         const bool was = m_pressed; m_pressed = false; update();
-        if (was && rect().contains(e->position().toPoint())) emit clicked(m_item.key);
+        if (was && rect().contains(e->position().toPoint())) emit clicked(m_key);
         e->accept(); return;
     }
     QWidget::mouseReleaseEvent(e);
 }
 void WallpaperCard::enterEvent(QEnterEvent *e) { m_hovered = true; update(); QWidget::enterEvent(e); }
 void WallpaperCard::leaveEvent(QEvent *e) { m_hovered = false; m_pressed = false; update(); QWidget::leaveEvent(e); }
-void WallpaperCard::keyPressEvent(QKeyEvent *e) { if (e->key() == Qt::Key_Space || e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) { emit clicked(m_item.key); e->accept(); return; } QWidget::keyPressEvent(e); }
+void WallpaperCard::keyPressEvent(QKeyEvent *e) { if (e->key() == Qt::Key_Space || e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) { emit clicked(m_key); e->accept(); return; } QWidget::keyPressEvent(e); }
 void WallpaperCard::focusInEvent(QFocusEvent *e) { QWidget::focusInEvent(e); update(); }
 void WallpaperCard::focusOutEvent(QFocusEvent *e) { QWidget::focusOutEvent(e); update(); }
 
@@ -337,7 +352,19 @@ PreviewWidget::PreviewWidget(QWidget *parent) : QWidget(parent) {
     setAccessibleName(QStringLiteral("壁纸预览"));
 }
 void PreviewWidget::setItem(const lw::WallpaperItem *item) {
-    if (item) { m_item = *item; m_hasItem = true; } else { m_hasItem = false; m_item = lw::WallpaperItem(); }
+    if (item) {
+        m_previewPath = item->previewPath;
+        m_typeLabel = item->typeLabel();
+        m_kind = item->kind;
+        m_level = item->report.level;
+        m_hasItem = true;
+    } else {
+        m_previewPath.clear();
+        m_typeLabel.clear();
+        m_kind = lw::WallpaperKind::Unsupported;
+        m_level = lw::ScanLevel::Unscanned;
+        m_hasItem = false;
+    }
     update();
 }
 void PreviewWidget::paintEvent(QPaintEvent *) {
@@ -364,12 +391,12 @@ void PreviewWidget::paintEvent(QPaintEvent *) {
         return;
     }
     const QSize target(int(r.width() * devicePixelRatioF()), int(r.height() * devicePixelRatioF()));
-    QPixmap pm = coverPixmap(m_item.previewPath, target);
+    QPixmap pm = coverPixmap(m_previewPath, target);
     pm.setDevicePixelRatio(devicePixelRatioF());
     if (!pm.isNull()) {
         drawCover(p, r, pm);
     } else {
-        const QColor kc = Theme::kindColor(m_item.kind);
+        const QColor kc = Theme::kindColor(m_kind);
         QLinearGradient g(r.topLeft(), r.bottomRight());
         g.setColorAt(0, QColor(kc.red() / 3 + 0x08, kc.green() / 3 + 0x14, kc.blue() / 3 + 0x12)); g.setColorAt(1, QColor(0x09, 0x12, 0x10));
         p.fillRect(r, g);
@@ -377,7 +404,7 @@ void PreviewWidget::paintEvent(QPaintEvent *) {
         QColor c1 = kc; c1.setAlpha(65); rg.setColorAt(0, c1); c1.setAlpha(0); rg.setColorAt(1, c1);
         p.fillRect(r, rg);
         p.setFont(Theme::font(34, 700)); QColor c2 = kc; c2.setAlpha(195); p.setPen(c2);
-        p.drawText(r.adjusted(0, -12, 0, -12), Qt::AlignCenter, lw::kindShortLabel(m_item.kind));
+        p.drawText(r.adjusted(0, -12, 0, -12), Qt::AlignCenter, lw::kindShortLabel(m_kind));
         p.setFont(Theme::font(12, 400)); p.setPen(QColor(0x87, 0x9D, 0x95));
         p.drawText(r.adjusted(0, 44, 0, 0), Qt::AlignCenter, QStringLiteral("此项目没有预览图"));
     }
@@ -386,9 +413,9 @@ void PreviewWidget::paintEvent(QPaintEvent *) {
     p.fillRect(r, shade);
     p.restore();
     p.setPen(QPen(QColor(255, 255, 255, 22), 1)); p.setBrush(Qt::NoBrush); p.drawPath(clip);
-    const QColor kc = Theme::kindColor(m_item.kind);
-    drawPill(p, QPointF(r.left() + 14, r.top() + 14), m_item.typeLabel(), Theme::accentInk(), kc, 11, 24);
-    if (m_item.report.level == lw::ScanLevel::Blocked) {
+    const QColor kc = Theme::kindColor(m_kind);
+    drawPill(p, QPointF(r.left() + 14, r.top() + 14), m_typeLabel, Theme::accentInk(), kc, 11, 24);
+    if (m_level == lw::ScanLevel::Blocked) {
         drawPill(p, QPointF(r.right() - 82, r.top() + 14), QStringLiteral("已阻止"), QColor(0xFF, 0xEA, 0xEA), QColor(0xBC, 0x36, 0x40, 240), 11, 24);
     }
 }

@@ -7,6 +7,7 @@
 #include <QIcon>
 #include <QPixmap>
 #include <QPropertyAnimation>
+#include <QString>
 #include <QWidget>
 
 class QLabel;
@@ -38,7 +39,7 @@ class WallpaperCard : public QWidget {
     Q_OBJECT
 public:
     explicit WallpaperCard(const lw::WallpaperItem &item, QWidget *parent = nullptr);
-    QString key() const { return m_item.key; }
+    QString key() const { return m_key; }
     void setSelected(bool selected);
     QSize sizeHint() const override { return QSize(210, 150); }
     QSize minimumSizeHint() const override { return QSize(156, 150); }
@@ -54,7 +55,12 @@ protected:
     void focusInEvent(QFocusEvent *e) override;
     void focusOutEvent(QFocusEvent *e) override;
 private:
-    lw::WallpaperItem m_item;
+    // Only the fields paintEvent needs: full scan reports are expensive to copy per card.
+    QString m_key;
+    QString m_title;
+    QString m_previewPath;
+    lw::WallpaperKind m_kind = lw::WallpaperKind::Unsupported;
+    lw::ScanLevel m_level = lw::ScanLevel::Unscanned;
     bool m_selected = false;
     bool m_hovered = false;
     bool m_pressed = false;
@@ -70,7 +76,10 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override;
 private:
-    lw::WallpaperItem m_item;
+    QString m_previewPath;
+    QString m_typeLabel;
+    lw::WallpaperKind m_kind = lw::WallpaperKind::Unsupported;
+    lw::ScanLevel m_level = lw::ScanLevel::Unscanned;
     bool m_hasItem = false;
 };
 
@@ -104,4 +113,3 @@ private:
     QLabel *m_title = nullptr;
     QLabel *m_subtitle = nullptr;
 };
-
