@@ -55,6 +55,7 @@ LoadResult AppStore::load() const {
             out.settings.shuffle = o.value(QStringLiteral("shuffle")).toBool(true);
             out.settings.pauseOnFullscreen = o.value(QStringLiteral("pauseOnFullscreen")).toBool(true);
             out.settings.playbackEnabled = o.value(QStringLiteral("playbackEnabled")).toBool(true);
+            out.settings.closeToTray = o.value(QStringLiteral("closeToTray")).toBool(true);
             out.settings.activeKey = o.value(QStringLiteral("activeKey")).toString();
             out.settings.targetFps = qBound(10, o.value(QStringLiteral("targetFps")).toInt(30), 60);
         } else {
@@ -86,6 +87,7 @@ bool AppStore::saveSettings(const AppSettings &s, QString *error) const {
         {QStringLiteral("shuffle"), s.shuffle},
         {QStringLiteral("pauseOnFullscreen"), s.pauseOnFullscreen},
         {QStringLiteral("playbackEnabled"), s.playbackEnabled},
+        {QStringLiteral("closeToTray"), s.closeToTray},
         {QStringLiteral("activeKey"), s.activeKey},
         {QStringLiteral("targetFps"), s.targetFps},
     };
@@ -123,4 +125,3 @@ bool AppStore::saveScanReport(const QList<WallpaperItem> &items, QString *error)
 }
 
 } // namespace lw
-

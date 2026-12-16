@@ -14,10 +14,12 @@ class QFrame;
 class QGridLayout;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPushButton;
 class QScrollArea;
 class QSpinBox;
 class QStackedWidget;
+class QSystemTrayIcon;
 class QTimer;
 class QVBoxLayout;
 class BusyOverlay;
@@ -33,6 +35,8 @@ public:
     MainWindow(const QString &dataDir, const QString &engineDir, QWidget *parent = nullptr);
     ~MainWindow() override;
     QString dataDir() const;
+    void showAndActivate();
+    void quitApplication();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -57,6 +61,8 @@ private slots:
     void onIntervalChanged(int minutes);
     void onShuffleToggled(bool on);
     void onFullscreenPauseToggled(bool on);
+    void onCloseToTrayToggled(bool on);
+    void onAutoStartToggled(bool on);
     void onPlaybackTick();
     void onFullscreenTick();
     void onMemoryTick();
@@ -107,6 +113,9 @@ private:
     void showLibraryOverlay(const QString &title, const QString &subtitle);
     void hideLibraryOverlay();
     void applyHwndTheme();
+    void setupTray();
+    void hideToTray();
+    void showTrayHintOnce();
     void startActiveEngine();
     void pauseActiveEngine(bool userPaused);
     void resetRotationTimer();
@@ -141,6 +150,9 @@ private:
     bool m_wasFullscreenPaused = false;
     QString m_lastCountdown;
     bool m_hwndStyled = false;
+    bool m_quitting = false;
+    bool m_autoStartOn = false;
+    bool m_trayHintShown = false;
     QString m_pendingSelectAfterImport;
 
     lw::EngineManager *m_engine = nullptr;
@@ -152,6 +164,8 @@ private:
     QTimer *m_fullscreenTimer = nullptr;
     QTimer *m_memoryTimer = nullptr;
     QTimer *m_toastTimer = nullptr;
+    QSystemTrayIcon *m_tray = nullptr;
+    QMenu *m_trayMenu = nullptr;
 
     // Header
     QLabel *m_statusPill = nullptr;
@@ -195,6 +209,8 @@ private:
     ToggleSwitch *m_autoToggle = nullptr;
     ToggleSwitch *m_shuffleToggle = nullptr;
     ToggleSwitch *m_fullscreenToggle = nullptr;
+    ToggleSwitch *m_trayToggle = nullptr;
+    ToggleSwitch *m_autoStartToggle = nullptr;
     QLabel *m_nowTitle = nullptr;
     QLabel *m_nowStatus = nullptr;
     QLabel *m_nowDot = nullptr;

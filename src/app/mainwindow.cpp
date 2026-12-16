@@ -3,6 +3,7 @@
 #include "enginemanager.h"
 #include "theme.h"
 #include "uiwidgets.h"
+#include "core/autostart.h"
 #include "core/rotation.h"
 #include "core/securityscanner.h"
 #include "core/steamimporter.h"
@@ -38,6 +39,7 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -106,6 +108,7 @@ MainWindow::MainWindow(const QString &dataDir, const QString &engineDir, QWidget
             if (m_selectedKey.isEmpty() && !m_items.isEmpty()) m_selectedKey = m_items.first().key;
         }
     }
+    m_autoStartOn = lw::autoStartEnabled();
 
     buildUi();
     rebuildLibraryCards();
@@ -135,6 +138,7 @@ MainWindow::MainWindow(const QString &dataDir, const QString &engineDir, QWidget
     connect(m_importWatcher, &QFutureWatcher<ImportOutcome>::finished, this, &MainWindow::onImportFinished);
     m_defenderWatcher = new QFutureWatcher<DefenderOutcome>(this);
     connect(m_defenderWatcher, &QFutureWatcher<DefenderOutcome>::finished, this, &MainWindow::onDefenderFinished);
+    setupTray();
 
     updatePlaybackUi();
     updateMemoryUi();
@@ -167,10 +171,62 @@ MainWindow::MainWindow(const QString &dataDir, const QString &engineDir, QWidget
 }
 
 MainWindow::~MainWindow() {
+    if (m_tray) m_tray->hide();
     if (m_engine) m_engine->stop(false);
 }
 
 QString MainWindow::dataDir() const { return m_store.dataDir(); }
+
+void MainWindow::showAndActivate() {
+    if (isMinimized()) showNormal(); else show();
+    raise();
+    activateWindow();
+    updatePlaybackUi();
+    updateDetail();
+    updateMemoryUi();
+    updateStatusUi();
+}
+
+void MainWindow::quitApplication() {
+    if (m_quitting) return;
+    m_quitting = true;
+    saveSettings();
+    saveLibrary();
+    if (m_engine) m_engine->stop(true);
+    if (m_tray) m_tray->hide();
+    close();
+    QCoreApplication::quit();
+}
+
+void MainWindow::setupTray() {
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) return;
+    m_tray = new QSystemTrayIcon(Theme::appIcon(), this);
+    m_tray->setToolTip(QStringLiteral("LumaWall 轻壁"));
+    m_trayMenu = new QMenu(this);
+    QAction *openAction = m_trayMenu->addAction(QStringLiteral("打开 LumaWall"));
+    connect(openAction, &QAction::triggered, this, &MainWindow::showAndActivate);
+    m_trayMenu->addSeparator();
+    QAction *quitAction = m_trayMenu->addAction(QStringLiteral("退出 LumaWall"));
+    connect(quitAction, &QAction::triggered, this, &MainWindow::quitApplication);
+    m_tray->setContextMenu(m_trayMenu);
+    connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) showAndActivate();
+    });
+    m_tray->show();
+}
+
+void MainWindow::hideToTray() {
+    saveSettings();
+    saveLibrary();
+    hide();
+    showTrayHintOnce();
+}
+
+void MainWindow::showTrayHintOnce() {
+    if (m_trayHintShown || !m_tray) return;
+    m_trayHintShown = true;
+    m_tray->showMessage(QStringLiteral("LumaWall 仍在运行"), QStringLiteral("壁纸会继续播放；右键托盘图标可打开或退出。"), QSystemTrayIcon::Information, 3500);
+}
 
 void MainWindow::applyHwndTheme() {
 #ifdef Q_OS_WIN
@@ -706,6 +762,12 @@ QWidget *MainWindow::buildControlPanel() {
     m_fullscreenToggle = new ToggleSwitch(panel);
     m_fullscreenToggle->setObjectName(QStringLiteral("fullscreenToggle"));
     lay->addWidget(makeToggleRow(QStringLiteral("全屏应用时暂停"), QStringLiteral("退出全屏后自动恢复并释放内存"), m_fullscreenToggle));
+    m_trayToggle = new ToggleSwitch(panel);
+    m_trayToggle->setObjectName(QStringLiteral("closeToTrayToggle"));
+    lay->addWidget(makeToggleRow(QStringLiteral("关闭窗口后留在托盘"), QStringLiteral("壁纸继续播放，右键托盘图标可退出"), m_trayToggle));
+    m_autoStartToggle = new ToggleSwitch(panel);
+    m_autoStartToggle->setObjectName(QStringLiteral("autoStartToggle"));
+    lay->addWidget(makeToggleRow(QStringLiteral("开机自启动"), QStringLiteral("登录 Windows 后自动在托盘运行"), m_autoStartToggle));
     lay->addSpacing(2);
     addDivider();
     lay->addSpacing(2);
@@ -751,6 +813,8 @@ QWidget *MainWindow::buildControlPanel() {
     connect(m_autoToggle, &ToggleSwitch::toggled, this, &MainWindow::onAutoRotateToggled);
     connect(m_shuffleToggle, &ToggleSwitch::toggled, this, &MainWindow::onShuffleToggled);
     connect(m_fullscreenToggle, &ToggleSwitch::toggled, this, &MainWindow::onFullscreenPauseToggled);
+    connect(m_trayToggle, &ToggleSwitch::toggled, this, &MainWindow::onCloseToTrayToggled);
+    connect(m_autoStartToggle, &ToggleSwitch::toggled, this, &MainWindow::onAutoStartToggled);
     connect(m_intervalSpin, qOverload<int>(&QSpinBox::valueChanged), this, &MainWindow::onIntervalChanged);
     connect(m_nextBtn, &QPushButton::clicked, this, &MainWindow::onNextClicked);
     return panel;
@@ -1168,6 +1232,8 @@ void MainWindow::updatePlaybackUi() {
     { QSignalBlocker b(m_autoToggle); m_autoToggle->setChecked(m_settings.autoRotate); }
     { QSignalBlocker b(m_shuffleToggle); m_shuffleToggle->setChecked(m_settings.shuffle); }
     { QSignalBlocker b(m_fullscreenToggle); m_fullscreenToggle->setChecked(m_settings.pauseOnFullscreen); }
+    if (m_trayToggle) { QSignalBlocker b(m_trayToggle); m_trayToggle->setChecked(m_settings.closeToTray); }
+    if (m_autoStartToggle) { QSignalBlocker b(m_autoStartToggle); m_autoStartToggle->setChecked(m_autoStartOn); }
     { QSignalBlocker b(m_intervalSpin); m_intervalSpin->setValue(m_settings.intervalMinutes); }
     m_intervalSpin->setEnabled(m_settings.autoRotate);
     for (QPushButton *chip : m_presetChips) chip->setEnabled(m_settings.autoRotate);
@@ -1689,8 +1755,38 @@ void MainWindow::onDefenderFinished() {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
-    if (m_engine) m_engine->stop(true);
+    const bool canStayInTray = m_settings.closeToTray && m_tray && QSystemTrayIcon::isSystemTrayAvailable();
+    if (!m_quitting && canStayInTray) {
+        event->ignore();
+        hideToTray();
+        return;
+    }
+    m_quitting = true;
     saveSettings();
     saveLibrary();
+    if (m_engine) m_engine->stop(true);
+    if (m_tray) m_tray->hide();
     event->accept();
+    QTimer::singleShot(0, qApp, []() { QCoreApplication::quit(); });
+}
+
+void MainWindow::onCloseToTrayToggled(bool on) {
+    m_settings.closeToTray = on;
+    saveSettings();
+    showToast(on ? QStringLiteral("关闭窗口后将留在托盘继续播放") : QStringLiteral("关闭窗口将退出 LumaWall"), QStringLiteral("info"));
+}
+
+void MainWindow::onAutoStartToggled(bool on) {
+    QString error;
+    if (!lw::setAutoStartEnabled(on, QCoreApplication::applicationFilePath(), &error)) {
+        m_autoStartOn = lw::autoStartEnabled();
+        if (m_autoStartToggle) {
+            QSignalBlocker b(m_autoStartToggle);
+            m_autoStartToggle->setChecked(m_autoStartOn);
+        }
+        showToast(QStringLiteral("设置开机自启动失败：") + error, QStringLiteral("error"));
+        return;
+    }
+    m_autoStartOn = on;
+    showToast(on ? QStringLiteral("已开启开机自启动：登录 Windows 后自动在托盘运行") : QStringLiteral("已关闭开机自启动"), QStringLiteral("info"));
 }

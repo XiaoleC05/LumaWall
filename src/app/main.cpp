@@ -4,6 +4,7 @@
 #include "core/settings.h"
 
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -12,11 +13,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QSystemTrayIcon>
 #include <QTimer>
 #include <functional>
 #include <memory>
@@ -135,6 +139,12 @@ static QString locateEngineDir(const QString &explicitDir) {
     return candidates.isEmpty() ? QString() : QDir(candidates.first()).absolutePath();
 }
 
+static QString singleInstanceName(const QString &dataDir) {
+    const QString key = QDir::cleanPath(QFileInfo(dataDir).absoluteFilePath()).toCaseFolded();
+    const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex().left(16);
+    return QStringLiteral("LumaWall-") + QString::fromLatin1(digest);
+}
+
 // Developer automation: invokes the same controller slots as real clicks; grabs only this window.
 static void runAutomation(MainWindow &window, QApplication &app, const QStringList &args) {
     const QString capturePath = argValue(args, QStringLiteral("--capture"));
@@ -146,9 +156,11 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
     const bool autoDefender = args.contains(QStringLiteral("--auto-defender"));
     const bool autoNext = args.contains(QStringLiteral("--auto-next"));
     const bool autoPause = args.contains(QStringLiteral("--auto-pause"));
+    const bool autoQuit = args.contains(QStringLiteral("--auto-quit"));
     const QString autoSearch = argValue(args, QStringLiteral("--auto-search"));
+    const QString autoToggle = argValue(args, QStringLiteral("--auto-toggle"));
     if (exitAfter > 0) QTimer::singleShot(exitAfter, &app, &QCoreApplication::quit);
-    const bool hasAction = autoImport || !autoKey.isEmpty() || autoApply || autoDefender || autoNext || autoPause || !autoSearch.isEmpty();
+    const bool hasAction = autoImport || !autoKey.isEmpty() || autoApply || autoDefender || autoNext || autoPause || autoQuit || !autoSearch.isEmpty() || !autoToggle.isEmpty();
     if (capturePath.isEmpty() && !hasAction) return;
 
     auto overlay = [&window]() -> BusyOverlay * { return window.findChild<BusyOverlay *>(); };
@@ -175,8 +187,22 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
         poll->start(200);
     };
     auto next = std::make_shared<std::function<void()>>();
-    *next = [&, autoKey, autoApply, autoDefender, autoNext, autoPause, autoSearch, finish, beginDefenderPoll]() {
+    *next = [&, autoKey, autoApply, autoDefender, autoNext, autoPause, autoQuit, autoSearch, autoToggle, finish, beginDefenderPoll]() {
         if (!autoKey.isEmpty()) QMetaObject::invokeMethod(&window, "onCardClicked", Q_ARG(QString, autoKey));
+        if (autoQuit) {
+            QTimer::singleShot(350, &window, [&window]() { window.quitApplication(); });
+            return;
+        }
+        if (!autoToggle.isEmpty()) {
+            QTimer::singleShot(300, &window, [&window, autoToggle, finish]() {
+                const QList<ToggleSwitch *> toggles = window.findChildren<ToggleSwitch *>();
+                for (ToggleSwitch *toggle : toggles) {
+                    if (toggle->objectName() == autoToggle) { toggle->click(); break; }
+                }
+                QTimer::singleShot(600, &window, finish);
+            });
+            return;
+        }
         if (!autoSearch.isEmpty()) {
             QTimer::singleShot(350, &window, [&window, autoSearch, finish]() {
                 if (auto *edit = window.findChild<QLineEdit *>(QStringLiteral("searchEdit"))) edit->setText(autoSearch);
@@ -244,8 +270,43 @@ int main(int argc, char **argv) {
         ? lw::defaultDataDir() : QDir::cleanPath(argValue(args, QStringLiteral("--data-dir")));
     const QString engineDir = locateEngineDir(argValue(args, QStringLiteral("--engine-dir")));
 
+    const bool startHidden = (args.contains(QStringLiteral("--autostart")) || args.contains(QStringLiteral("--tray")))
+        && QSystemTrayIcon::isSystemTrayAvailable();
+
+    // One process per data directory: a second launch wakes the existing window instead of
+    // duplicating the tray icon and playback worker. --autostart never steals focus.
+    const QString instanceName = singleInstanceName(dataDir);
+    QLocalSocket probe;
+    probe.connectToServer(instanceName);
+    if (probe.waitForConnected(300)) {
+        probe.write(startHidden ? "autostart\n" : "show\n");
+        probe.waitForBytesWritten(500);
+        probe.disconnectFromServer();
+        return 0;
+    }
+    QLocalServer server;
+    QLocalServer::removeServer(instanceName);
+    const bool serverListening = server.listen(instanceName);
+
+    QApplication::setQuitOnLastWindowClosed(false);
     MainWindow window(dataDir, engineDir);
-    window.show();
+    if (serverListening) {
+        auto handleRequest = [&window](QLocalSocket *socket) {
+            const QByteArray request = socket->readAll();
+            if (request.contains("show")) window.showAndActivate();
+        };
+        QObject::connect(&server, &QLocalServer::newConnection, &window, [&server, &window, handleRequest]() {
+            while (QLocalSocket *socket = server.nextPendingConnection()) {
+                QObject::connect(socket, &QLocalSocket::readyRead, &window, [socket, handleRequest]() {
+                    handleRequest(socket);
+                    socket->disconnectFromServer();
+                });
+                QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+                if (socket->bytesAvailable() > 0) handleRequest(socket);
+            }
+        });
+    }
+    if (!startHidden) window.showAndActivate();
     const QString benchPath = argValue(args, QStringLiteral("--bench-ui"));
     if (!benchPath.isEmpty()) {
         runUiBenchmark(window, app, benchPath);

@@ -13,6 +13,7 @@ struct AppSettings {
     bool shuffle = true;
     bool pauseOnFullscreen = true;
     bool playbackEnabled = true;
+    bool closeToTray = true;
     QString activeKey;
     int targetFps = 30;
 };
@@ -46,4 +47,3 @@ private:
 QString defaultDataDir();
 
 } // namespace lw
-

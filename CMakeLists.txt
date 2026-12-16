@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Concurrent)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Concurrent Network)
 
 add_library(lumawall_core STATIC
     src/core/models.cpp
@@ -15,6 +15,7 @@ add_library(lumawall_core STATIC
     src/core/steamimporter.cpp
     src/core/securityscanner.cpp
     src/core/rotation.cpp
+    src/core/autostart.cpp
 )
 target_include_directories(lumawall_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lumawall_core PUBLIC Qt6::Core)
@@ -34,7 +35,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
         src/app/resources.qrc
     )
     target_include_directories(LumaWall PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app)
-    target_link_libraries(LumaWall PRIVATE lumawall_core Qt6::Widgets Qt6::Concurrent psapi dwmapi dwmapi uxtheme)
+    target_link_libraries(LumaWall PRIVATE lumawall_core Qt6::Widgets Qt6::Concurrent Qt6::Network psapi dwmapi dwmapi uxtheme)
     target_compile_definitions(LumaWall PRIVATE LUMAWALL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(LumaWall PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()

@@ -1,4 +1,5 @@
 #include "core/models.h"
+#include "core/autostart.h"
 #include "core/rotation.h"
 #include "core/securityscanner.h"
 #include "core/settings.h"
@@ -9,6 +10,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <iostream>
@@ -207,16 +209,34 @@ static void testImporter() {
 static void testStore() {
     QTemporaryDir tmp; CHECK(tmp.isValid(), "store temp dir");
     AppStore store(QDir(tmp.path()).filePath("data"));
-    AppSettings s; s.intervalMinutes = 17; s.shuffle = false; s.autoRotate = false; s.pauseOnFullscreen = false; s.playbackEnabled = false; s.activeKey = "steam:100";
+    AppSettings s; s.intervalMinutes = 17; s.shuffle = false; s.autoRotate = false; s.pauseOnFullscreen = false; s.playbackEnabled = false; s.closeToTray = false; s.activeKey = "steam:100";
     QString err; CHECK(store.saveSettings(s, &err), "save settings");
     WallpaperItem i; i.key = "steam:100"; i.title = "T"; i.kind = WallpaperKind::Video; i.source = "steam"; i.targetPath = "C:/x"; i.report.level = ScanLevel::Caution; i.report.score = 15; i.report.findings.append(Finding{"warn","w","d","f"}); i.report.defender = DefenderState::Clean;
     CHECK(store.saveLibrary({i}, &err), "save library");
     CHECK(store.saveScanReport({i}, &err), "save scan report");
     LoadResult lr = store.load();
-    CHECK(lr.settings.intervalMinutes == 17 && !lr.settings.shuffle && !lr.settings.autoRotate && !lr.settings.pauseOnFullscreen && !lr.settings.playbackEnabled && lr.settings.activeKey == "steam:100", "settings roundtrip");
+    CHECK(lr.settings.intervalMinutes == 17 && !lr.settings.shuffle && !lr.settings.autoRotate && !lr.settings.pauseOnFullscreen && !lr.settings.playbackEnabled && !lr.settings.closeToTray && lr.settings.activeKey == "steam:100", "settings roundtrip");
     CHECK(lr.library.size() == 1 && lr.library[0].kind == WallpaperKind::Video && lr.library[0].report.level == ScanLevel::Caution && lr.library[0].report.defender == DefenderState::Clean, "library roundtrip");
     CHECK(lr.library.size() == 1 && lr.library[0].report.findings.size() == 1, "finding roundtrip");
     CHECK(QFileInfo::exists(store.scanReportPath()), "scan report written");
+}
+
+static void testAutoStart() {
+    const QString spaced = autoStartCommand(QStringLiteral("C:/Program Files/LumaWall/LumaWall.exe"));
+    CHECK(!spaced.isEmpty() && spaced.endsWith(QStringLiteral("\" --autostart")), "autostart command quotes exe and appends --autostart");
+    CHECK(autoStartCommand(QString()).isEmpty(), "empty exe path yields no autostart command");
+#ifdef Q_OS_WIN
+    CHECK(spaced == QStringLiteral("\"C:\\Program Files\\LumaWall\\LumaWall.exe\" --autostart"), "autostart command uses native separators");
+    const QString valueName = QStringLiteral("LumaWallUnitTest-%1").arg(QCoreApplication::applicationPid());
+    QString err;
+    const QString exe = QCoreApplication::applicationFilePath();
+    CHECK(setAutoStartEnabled(true, exe, &err, valueName), "temporary autostart value written");
+    CHECK(autoStartEnabled(valueName), "temporary autostart value detected");
+    QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"), QSettings::NativeFormat);
+    CHECK(reg.value(valueName).toString() == autoStartCommand(exe), "registry command matches exe + --autostart");
+    CHECK(setAutoStartEnabled(false, QString(), &err, valueName), "temporary autostart value removed");
+    CHECK(!autoStartEnabled(valueName), "temporary autostart value gone");
+#endif
 }
 
 static void realInventory() {
@@ -249,6 +269,7 @@ int main(int argc, char **argv) {
     testStaticScanner(); out << "scanner done\n" << Qt::flush;
     testImporter(); out << "importer done\n" << Qt::flush;
     testStore(); out << "store done\n" << Qt::flush;
+    testAutoStart(); out << "autostart done\n" << Qt::flush;
     out << (g_failures == 0 ? "ALL TESTS PASSED" : "TESTS FAILED") << " checks=" << g_checks << " failures=" << g_failures << Qt::endl;
     return g_failures == 0 ? 0 : 1;
 }
