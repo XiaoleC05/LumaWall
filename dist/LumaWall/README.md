@@ -7,7 +7,7 @@ Windows 10/11 的轻量动态壁纸管理器：一个窗口完成本地导入、
 ## 立即运行
 
 1. 双击 `dist\LumaWall\LumaWall.exe`。免安装、不需要管理员权限。
-2. 首次打开点击右上角「一键导入 Steam 订阅」，几秒后壁纸库会出现本机已下载的 Wallpaper Engine 订阅壁纸。
+2. 首次打开点击右上角「一键导入 Steam 订阅」，只会导入 Wallpaper Engine 当前账号「已安装」里的工坊壁纸，并自动完成安全检查。
 3. 在左侧选壁纸，中间查看预览与安全检查，点击「设为桌面壁纸」。右侧设置轮播间隔、随机顺序和全屏暂停。
 4. 「添加本地」可添加图片、GIF、视频、HTML、`.pkg` 或带 `project.json` 的文件夹。
 
@@ -24,7 +24,7 @@ Windows 10/11 的轻量动态壁纸管理器：一个窗口完成本地导入、
 | 单一窗口 | 左侧壁纸库（搜索、按场景/视频/网页/图片/GIF/已阻止筛选）；中间预览、类型、工坊 ID、体积与安全结果；右侧播放开关、下一张、间隔、随机、全屏暂停与实时内存。没有第二个控制窗口。 |
 | 支持的壁纸 | 静态图片（PNG/JPG/JPEG/BMP/WebP）、GIF、视频（MP4/WebM/MKV/MOV/AVI 等由 libmpv 解码）、Wallpaper Engine 场景（`scene.pkg`，含工坊预设的叠加）、网页壁纸（HTML/CSS/JS）。 |
 | 阻止的类型 | Wallpaper Engine 的「应用程序」类壁纸（`.exe` 等）一律只导入、检查、列出，不执行，也不能设为壁纸；Live2D、未知类型与未通过静态检查的条目不可应用。 |
-| 一键导入 | 读取 Steam 注册表路径与 `steamapps/libraryfolders.vdf`，扫描所有库中的 `steamapps/workshop/content/431960/<id>/project.json`。只读取本机已下载内容，不登录 Steam、不调用 Steam Web API、不联网下载。 |
+| 一键导入 | 读取 Steam 注册表路径与 `steamapps/libraryfolders.vdf`，并读取 Wallpaper Engine 用户缓存 `steamapps/common/wallpaper_engine/bin/workshopcache.json`；只导入当前账号「已安装」列表里 `status=installed` 的 `431960/<id>` 工坊项目，跳过其他账号或未安装的目录。缓存缺失或损坏时回退为全量导入并提示。只读本地内容，不登录 Steam、不调用 Steam Web API、不联网下载。 |
 | 轮播 | 间隔 1–1440 分钟，快捷按钮 15 分钟 / 30 分钟 / 1 小时 / 2 小时。应用壁纸后按间隔倒计时；修改间隔后从当前时刻重新计时；关闭自动轮播不计时；手动「下一张」立即切换并重置计时。 |
 | 随机与顺序 | 「随机顺序」开启时从所有可播放壁纸里随机选一张（不会重复当前）；关闭后按库中顺序轮播。不可播放或已阻止的壁纸会被跳过。 |
 | 全屏暂停 | 检测到其他应用的全屏前台窗口时，结束隐藏渲染进程、释放其内存并暂停倒计时；退出全屏后自动重新启动当前壁纸并接着计时。 |
@@ -82,17 +82,25 @@ LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中
 
 ## 内存与性能实测
 
-测试环境：Windows 11 x64、1920×1080、NVIDIA GeForce RTX 4070 SUPER、32 GB 内存，Release 构建。数值取自 `Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate`，即任务管理器风格的「专用工作集」；渲染值包含 worker 的 WebView2/conhost 子进程。
+测试环境：Windows 11 x64、1920×1080、NVIDIA GeForce RTX 4070 SUPER、32 GB 内存，Release 构建。下表是 1.0.1 与 1.0.0（提交 `fabc9d0`）同机交替实测；完整方法、样本数与复现步骤见 [性能复测](docs/performance.md)。
 
-| 状态 | 界面 | 桌面渲染 | 合计 | 备注 |
-| --- | ---: | ---: | ---: | --- |
-| 空库 / 只浏览壁纸库 | 35–44 MB | 0 | 35–44 MB | 打开 177 项壁纸库时约 44 MB |
-| 轻量场景 1155728109（1080p、30 FPS） | 37–39 MB | 14–15 MB | 约 52–54 MB | 原生 DX12，无 WebView2；稳定 30 FPS |
-| 图片 / GIF | 约 40 MB | 约 72 MB | 约 112 MB | 内核的零 DLL 媒体路径会起 WebView2 子进程 |
-| 1080p H.264 视频「青蓝」 | 40–42 MB | 约 102 MB | 约 142 MB | libmpv，D3D11VA 硬件解码，静音循环 |
-| 网页壁纸「潮汐流体」 | 37–45 MB | 72–87 MB | 约 117–124 MB | worker + WebView2 进程树 |
+| 场景 | 1.0.0 | 1.0.1 | 变化 |
+| --- | ---: | ---: | ---: |
+| 35 项已安装壁纸库（未播放，聚焦窗口） | 界面 43.82 MB | 界面 40.48 MB | −3.34 MB（−7.6%） |
+| 177 项旧工坊库（未播放，聚焦窗口） | 界面 46.38 MB | 界面 43.70 MB | −2.68 MB（−5.8%） |
+| 活动场景 2964778792（播放中） | 界面 40 + 渲染 35 = 75 MB | 界面 37 + 渲染 35 = 72 MB | 界面 −3 MB |
 
-其他实测：177 项订阅的导入加全部静态检查耗时 2.8 秒。复杂 4K 场景的内存和稳定性因场景而异；研究阶段另一个较重场景（3413921910）单 worker 专用工作集为 55–58 MB，并报告有 10 个图层被跳过。不要把这些数值理解为对所有工坊场景的承诺。
+界面列为专用工作集（`WorkingSetPrivateSize`）：未播放两行为 4 轮均值，活动场景行为界面实时读数（整数 MB）单次截图；渲染为 worker 进程树。1.0.1 没有改渲染内核。
+
+| 交互 / 效率指标 | 1.0.0 | 1.0.1 | 变化 |
+| --- | ---: | ---: | ---: |
+| 177 项库：搜索槽（每次查询） | 4.92 ms | 2.63 ms | −47% |
+| 177 项库：筛选槽（每次切换） | 4.58 ms | 1.18 ms | −74% |
+| 活动 worker：内存读数 onMemoryTick | 11.6–23.0 ms | 7.2 ms | 最多约 3.2× |
+| 活动场景 + 倒计时：界面 CPU / 8 秒 | 0.099 s | 0.052 s | −47% |
+| Steam 一键导入：写库耗时 / 项目数 | 2.26–3.17 s / 177 项 | 1.40–1.43 s / 35 项 | −38%～−55% |
+
+搜索/筛选的槽耗时由 `--bench-ui` 测得；含事件循环重绘的端到端均值同样下降（177 项搜索 13.98→11.16 ms、筛选 12.40→8.36 ms）。导入实测以 `workshopcache.json` 的 35 个已安装项为准，进程 CPU 1.75–1.88 s→0.98 s。视频、图片、网页壁纸的渲染内存沿用 1.0.0 记录（界面约 40 MB、渲染约 72–102 MB），本次未改渲染内核，也未逐项重测。旧版“177 项导入加全部静态检查 2.8 秒”属于首版审计场景，1.0.1 的导入范围已改为当前账号已安装的 35 项。
 
 运行中的 worker 在退出后会被清理：正常切换走 `CTRL_BREAK` 让 worker 自行关闭并恢复桌面；超时 1.5 秒则强制结束，并重新应用 Windows 桌面壁纸。应用加入 `KILL_ON_JOB_CLOSE` 的 Job Object，即使主程序崩溃也不会留下播放进程或 WebView2 子进程。
 
@@ -104,10 +112,11 @@ LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中
 | `dist\LumaWall\engine\` | 隐藏播放内核 `frame-tools.exe` 与 `libmpv-2.dll` |
 | `src\core\` | 数据模型、设置持久化、Steam/VDF 导入、静态安全检查、Defender 桥接、轮播选择 |
 | `src\app\` | Qt Widgets 单窗口 UI、后台播放进程管理、内存/全屏检测 |
-| `tests\test_main.cpp` | 核心单元测试（110 个断言检查） |
+| `tests\test_main.cpp` | 核心单元测试（118 个断言检查） |
 | `scripts\build.ps1` / `scripts\package.ps1` | 构建、测试、部署 Qt 运行时并打包 ZIP |
 | `docs\security-audit.md` | 177 项订阅的详细只读审计 |
 | `docs\research-renderer.md` | 两个候选渲染内核的实测对比与安全/许可评估 |
+| `docs\performance.md` | 1.0.1 内存与交互耗时 A/B 复测方法、结果与限制 |
 | `docs\screenshots\` | 本机运行截图 |
 | `third_party\frame-rust\` | 固定版本内核、许可证正文与来源哈希 |
 
@@ -119,14 +128,14 @@ build\lumawall_tests.exe
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 ```
 
-`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.0.0-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--capture <png>`；这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。
+`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.0.1-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--auto-search <text>`、`--capture <png>`、`--bench-ui <json>`；这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。
 
 ## 已验证与未覆盖
 
 已在本机实际验证：
 
-- 110 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返、Steam 项目解析、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告等。
-- 通过自动化驱动真实界面完成：空库引导、Web 演示库 7 项渲染、177 项真实订阅一键导入、应用场景、视频、GIF、网页、阻止程序类条目、Defender 复核通过。
+- 118 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返、Steam 项目解析、Wallpaper Engine 已安装缓存解析与过滤、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告等。
+- 通过自动化驱动真实界面完成：空库引导、演示库 7 项渲染、177 项首版订阅导入与 1.0.1 按「已安装」导入 35 项、应用场景、视频、GIF、网页、阻止程序类条目、Defender 复核通过；1.0.1 回归覆盖重新导入、应用、暂停与 worker 清理。
 - 真实桌面嵌入：worker 窗口 `FrameRustWallpaperWindow_1` 出现在 `Progman`/`WorkerW` 的 `SHELLDLL_DefView` 之后，没有可见的顶层播放窗口。
 - 轮播：将间隔设为 1 分钟后应用「极光山谷」，61 秒后自动切到下一项「流萤森林」，`settings.json` 的 `activeKey` 与日志均更新，退出码 0。
 - 全屏暂停：用另一个全屏窗口覆盖屏幕，2.5 秒内 worker 从 1 个变为 0 个；全屏关闭后 worker 自动恢复，应用退出后无残留。

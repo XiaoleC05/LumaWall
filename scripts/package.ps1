@@ -9,7 +9,7 @@ $qtTools = if ($env:LUMAWALL_QT_TOOLS) { $env:LUMAWALL_QT_TOOLS } else { 'D:\01_
 $qtPrefix = if ($env:LUMAWALL_QT_PREFIX) { $env:LUMAWALL_QT_PREFIX } else { 'D:\01_DevTools\QT\6.11.0\mingw_64' }
 $windeployqt = Join-Path $qtPrefix 'bin\windeployqt.exe'
 if (-not (Test-Path $windeployqt)) { throw "windeployqt not found: $windeployqt" }
-$version = '1.0.0'
+$version = '1.0.1'
 $distRoot = Join-Path $root 'dist'
 $dist = Join-Path $distRoot 'LumaWall'
 $zip = Join-Path $distRoot "LumaWall-$version-win64.zip"
@@ -36,4 +36,3 @@ $zipMb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host "Package OK: $dist ($folderMb MB)"
 Write-Host "Archive: $zip ($zipMb MB)"
 Write-Host "SHA256: $hash"
-
