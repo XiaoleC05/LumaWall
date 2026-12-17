@@ -22,6 +22,7 @@
 #include <QWinEventNotifier>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dwmapi.h>
 #include <psapi.h>
 #include <shellapi.h>
 #endif
@@ -89,6 +90,38 @@ quint64 fallbackPrivateUsage(quint64 pid) {
     return ok ? static_cast<quint64>(pmc.PrivateUsage) : 0;
 }
 
+QString windowProcessBaseName(DWORD pid) {
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) return QString();
+    wchar_t path[1024] = {0};
+    DWORD len = 1024;
+    const BOOL ok = QueryFullProcessImageNameW(hp, 0, path, &len);
+    CloseHandle(hp);
+    if (!ok) return QString();
+    const QString full = QString::fromWCharArray(path, static_cast<int>(len));
+    const int slash = full.lastIndexOf(QLatin1Char('\\'));
+    return (slash >= 0 ? full.mid(slash + 1) : full).toLower();
+}
+
+bool isTransientCaptureProcess(const QString &exe) {
+    static const QSet<QString> names = {
+        QStringLiteral("snippingtool.exe"), QStringLiteral("screenclippinghost.exe"),
+        QStringLiteral("snipaste.exe"), QStringLiteral("pixpin.exe"), QStringLiteral("sharex.exe"),
+        QStringLiteral("greenshot.exe"), QStringLiteral("flameshot.exe"), QStringLiteral("lightshot.exe"),
+        QStringLiteral("fscapture.exe"), QStringLiteral("picpick.exe"), QStringLiteral("screenshot.exe"),
+        // These communication clients own the screenshot selection overlay on common CN setups.
+        QStringLiteral("qq.exe"), QStringLiteral("qqbrowser.exe"), QStringLiteral("weixin.exe"),
+        QStringLiteral("wechatappex.exe"), QStringLiteral("wecom.exe"), QStringLiteral("wxwork.exe"),
+        QStringLiteral("tim.exe")
+    };
+    return names.contains(exe);
+}
+
+bool isWindowCloaked(HWND hwnd) {
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) return cloaked != 0;
+    return false;
+}
 } // namespace
 #endif
 
@@ -131,6 +164,7 @@ bool foregroundIsFullscreen(quint32 *pidOut) {
 #ifdef Q_OS_WIN
     HWND fg = GetForegroundWindow();
     if (!fg || !IsWindowVisible(fg) || IsIconic(fg)) return false;
+    if (isWindowCloaked(fg)) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(fg, &pid);
     if (pid == 0 || pid == GetCurrentProcessId()) return false;
@@ -138,10 +172,25 @@ bool foregroundIsFullscreen(quint32 *pidOut) {
     GetClassNameW(fg, cls, 127);
     const QString klass = QString::fromWCharArray(cls);
     if (klass == QLatin1String("Progman") || klass == QLatin1String("WorkerW") ||
-        klass == QLatin1String("Shell_TrayWnd") || klass == QLatin1String("Shell_SecondaryTrayWnd"))
+        klass == QLatin1String("Shell_TrayWnd") || klass == QLatin1String("Shell_SecondaryTrayWnd") ||
+        klass == QLatin1String("ApplicationManager_DesktopShellWindow"))
         return false;
+    const LONG_PTR exStyle = GetWindowLongPtrW(fg, GWL_EXSTYLE);
+    const LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
+    // Screenshot/selection overlays are transparent, non-activating, owned tool popups. They are
+    // not full-screen applications for pause purposes; treating one as such stops the worker and
+    // briefly reveals the Windows wallpaper every time the user takes a screenshot.
+    const bool overlayStyle = (exStyle & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) != 0;
+    const bool disabled = (style & WS_DISABLED) != 0;
+    const QString exe = windowProcessBaseName(pid);
+    const QString lowerClass = klass.toLower();
+    const bool captureClass = lowerClass.contains(QStringLiteral("screenclip"))
+        || lowerClass.contains(QStringLiteral("snipping")) || lowerClass.contains(QStringLiteral("snipaste"))
+        || lowerClass.contains(QStringLiteral("pixpin")) || lowerClass.contains(QStringLiteral("captureoverlay"));
+    if (overlayStyle || disabled || captureClass || isTransientCaptureProcess(exe)) return false;
     RECT wr{};
-    if (!GetWindowRect(fg, &wr)) return false;
+    // Prefer DWM's visible frame: GetWindowRect includes invisible resize borders on maximized apps.
+    if (FAILED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &wr, sizeof(wr))) && !GetWindowRect(fg, &wr)) return false;
     HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{}; mi.cbSize = sizeof(mi);
     if (!GetMonitorInfoW(mon, &mi)) return false;

@@ -61,6 +61,9 @@ namespace {
 
 constexpr int kIntervalValues[] = {15, 30, 60, 120};
 constexpr int kFilterAll = 0, kFilterScene = 1, kFilterVideo = 2, kFilterWeb = 3, kFilterImage = 4, kFilterBlocked = 5;
+// Fullscreen must remain foreground for three 750ms ticks before pausing. Brief fullscreen
+// transitions (alt-tab, screenshot overlay, task switcher) no longer stop the wallpaper.
+constexpr int kFullscreenConfirmTicks = 3;
 
 QString elapsedText(qint64 ms) {
     const qint64 secs = qMax<qint64>(0, (ms + 999) / 1000);
@@ -152,6 +155,7 @@ MainWindow::MainWindow(const QString &dataDir, const QString &engineDir, QWidget
                 m_fsRemainingMs = intervalMs();
                 m_nextSwitchAtMs = 0;
             } else {
+                m_fullscreenSightings = 0;
                 startActiveEngine();
                 resetRotationTimer();
             }
@@ -1614,6 +1618,7 @@ void MainWindow::applyAndStart(const QString &key) {
     m_selectedKey = key;
     m_engineFailed = false;
     m_pausedByFullscreen = false;
+    m_fullscreenSightings = 0;
     m_fsRemainingMs = 0;
     saveSettings();
     if (m_settings.pauseOnFullscreen && foregroundIsFullscreen()) {
@@ -1660,10 +1665,12 @@ void MainWindow::onPlaybackToggled(bool on) {
         m_nextSwitchAtMs = 0;
         m_fsRemainingMs = 0;
         m_pausedByFullscreen = false;
+        m_fullscreenSightings = 0;
         m_engineStartPending = false;
         m_engineFailed = false;
         if (m_engine->isActive()) m_engine->stop(true);
     } else {
+        m_fullscreenSightings = 0;
         const lw::WallpaperItem *active = activeItem();
         if (!active) {
             showToast(QStringLiteral("还没有使用中的壁纸；请先从左侧选择并应用一张。"), QStringLiteral("info"));
@@ -1708,6 +1715,7 @@ void MainWindow::onShuffleToggled(bool on) { m_settings.shuffle = on; saveSettin
 
 void MainWindow::onFullscreenPauseToggled(bool on) {
     m_settings.pauseOnFullscreen = on;
+    m_fullscreenSightings = 0;
     if (!on && m_pausedByFullscreen) {
         m_pausedByFullscreen = false;
         startActiveEngine();
@@ -1737,13 +1745,15 @@ void MainWindow::onPlaybackTick() {
 
 void MainWindow::onFullscreenTick() {
     if (!m_settings.pauseOnFullscreen || !m_settings.playbackEnabled) {
+        m_fullscreenSightings = 0;
         if (m_pausedByFullscreen) { m_pausedByFullscreen = false; updatePlaybackUi(); }
         return;
     }
     const lw::WallpaperItem *active = activeItem();
-    if (!active || !active->canApply()) return;
+    if (!active || !active->canApply()) { m_fullscreenSightings = 0; return; }
     const bool fs = foregroundIsFullscreen();
     if (fs && !m_pausedByFullscreen) {
+        if (++m_fullscreenSightings < kFullscreenConfirmTicks) return;
         m_pausedByFullscreen = true;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         m_fsRemainingMs = m_nextSwitchAtMs > 0 ? qMax<qint64>(0, m_nextSwitchAtMs - now) : 0;
@@ -1754,6 +1764,7 @@ void MainWindow::onFullscreenTick() {
         updatePlaybackUi();
         updateMemoryUi();
     } else if (!fs && m_pausedByFullscreen) {
+        m_fullscreenSightings = 0;
         m_pausedByFullscreen = false;
         m_engineFailed = false;
         startActiveEngine();
@@ -1762,6 +1773,9 @@ void MainWindow::onFullscreenTick() {
         m_fsRemainingMs = 0;
         saveSettings();
         updatePlaybackUi();
+    }
+    else if (!fs) {
+        m_fullscreenSightings = 0;
     }
 }
 

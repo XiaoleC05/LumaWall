@@ -146,6 +146,7 @@ private:
     bool m_importing = false;
     bool m_defenderBusyAny = false;
     bool m_pausedByFullscreen = false;
+    int m_fullscreenSightings = 0;
     bool m_engineFailed = false;
     bool m_engineStartPending = false;
     qint64 m_nextSwitchAtMs = 0;
