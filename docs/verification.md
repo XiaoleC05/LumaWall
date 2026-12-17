@@ -120,3 +120,15 @@ Private WS 来自 `Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate`（MB）
 - **失败回退**：将下一张的 `targetPath` 指向不存在路径后触发切换，新 worker 以 code 1 退出，日志出现 `EXIT ... stopping=no` 且无 `READY`；旧 worker PID 保持可见、探针 0 次可见窗口归零，`settings.json.activeKey` 自动回到旧壁纸 `steam:3469390911`。
 - **竞态与退出**：`--auto-next`（850 ms 时首个候选尚未 READY）触发 `SUPERSEDED`，旧隐藏候选被取消、最新候选接管；`--auto-quit`、`--auto-pause`、切换到新壁纸后 `--exit-after` 退出均无 `LumaWall`/`frame-tools` 残余进程，退出码 0。
 - **仍未覆盖**：多显示器混合 DPI、应用/Live2D（产品当前拒绝）、Web 页面首绘完成信号的逐帧视觉证明；`--ready-event` 对 Web/Video 仅表示播放器/视图已创建，因此额外保留 350 ms settle，未对每个壁纸逐帧录屏。
+
+## 1.1.2 日期文字兼容与截图闪屏回归
+
+本轮修复 `frame-tools` 上游 v2.1.1 在带 effects 的固定尺寸动态 Text 层上的日期文字换行：`rasterize_text_rgba` 仍以纹理宽度作为行宽，导致 `limitwidth=false` 的作者占位框把运行时日期拆成两行。LumaWall 不修改第三方内核或原壁纸，而是在 `scene-compat/<hash>` 生成副本，仅扩大受影响 Text 层的本地占位框。
+
+- **扫描覆盖**：对已安装 34 项解析 `scene.pkg/scene.json`，命中 8 个 Scene、15 个带日期脚本且 `effects` 非空的固定尺寸 Text 层（如 `inZOI SKY.` 的 Day 400→1248、Date 596→1728；`Ancient Remnants` 的 Date 522→1536）；不含 `getMonth/getDate/getFullYear` 等日期逻辑的 Clock 与无 effects 的文本层不改，原包内 `scene.json` 尺寸保持原值。
+- **渲染验证**：`frame-tools render-scene` 修复前 `| F R I D A Y |` 被拆成 `| F R I D` / `A Y |`，`18 DEC 2026` 被拆成两行并叠到时钟上；修复后 `inZOI SKY.` 显示单行 `| F R I D A Y |` / `18 DEC 2026` / `07:27`，`Ancient Remnants` 显示单行 `18 DEC 2026`。日志 `COMPAT` 指向 `scene-compat` 副本，worker 日志确认实际以副本启动。
+- **首次兼容准备不阻塞 UI**：首版同步准备时 `WM_NULL` 探针在切换瞬间出现 123.6 ms 往返；改为 `QtConcurrent` 后台解析/解包后重新测量（清空缓存、首次切换至未缓存的 `Ancient Remnants`）624 行采样，最大 UI 往返 **18.5 ms**、超时采样 **0**，新 worker 的 `READY` 仍早于旧 worker `RETIRE`。
+- **截图叠加层**：合成的全屏置顶半透明（`WS_EX_LAYERED`）窗口显示 4.2 秒并成功取得前台（进程 PID 匹配）；期间 worker PID 不变，`engine.log` 的 `STOP/EXIT` 行数为 0，界面无暂停/恢复重启。
+- **真实全屏仍暂停**：非层叠 `scripts/fullscreen_test_window.ps1` 覆盖屏幕后约 2.3 秒触发 `STOP`→`EXIT`；脚本关闭后出现 `START`→`READY`，退出后无 `LumaWall`/`frame-tools` 残留。
+- **单测**：`ALL TESTS PASSED checks=146 failures=0`（新增 11 项 `patchSceneTextWrapping` 断言：日期/星期固定尺寸层扩宽、objects pointsize 解析、effects 保留、Clock/limitwidth=true/无 effects 层不改动、空 scene 与非法 JSON 行为）。
+- **限制**：兼容补丁依赖 `scene.pkg` 或直接目录中的 `scene.json`，未覆盖仅存在压缩非标准包的场景；日期文字宽度按 `pointsize*48` 留余量，极长自定义脚本文本仍需按需扩展系数；未对 15 个受影响层逐一做前后视觉截图。

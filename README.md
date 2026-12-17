@@ -121,6 +121,8 @@ LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中
 
 停止播放或退出时仍走 `CTRL_BREAK` 让 worker 自行恢复桌面；1.5 秒未退出则强制结束其 Job Object，并且仅在没有任何替代 worker 时重新应用 Windows 桌面壁纸。Job Object 带 `KILL_ON_JOB_CLOSE`，主程序崩溃也不会留下播放进程或 WebView2 子进程。
 
+日期/年月 Scene 兼容：带 effects 的固定尺寸动态 Text 层会在首次播放前解析 `scene.json`，仅对 `limitwidth!=true` 且脚本含日期逻辑的层扩宽本地占位 box，生成缓存在数据目录 `scene-compat/` 的副本并交给 worker，原工坊文件不修改；解析、解包与缓存写入在后台线程执行，不阻塞界面。全屏暂停会忽略透明/非激活/分层的截图叠加层和常见截图工具窗口，并要求全屏连续保持 3 个 750 ms tick（约 2 秒）才暂停，截图或快速切换窗口不再停止 worker 导致 Windows 壁纸闪现。
+
 ## 文件与构建
 
 | 路径 | 用途 |
@@ -129,7 +131,7 @@ LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中
 | `dist\LumaWall\engine\` | 隐藏播放内核 `frame-tools.exe` 与 `libmpv-2.dll` |
 | `src\core\` | 数据模型、设置持久化、Steam/VDF 导入、静态安全检查、Defender 桥接、轮播选择 |
 | `src\app\` | Qt Widgets 单窗口 UI、后台播放进程管理、内存/全屏检测 |
-| `tests\test_main.cpp` | 核心单元测试（135 个断言检查） |
+| `tests\test_main.cpp` | 核心单元测试（146 个断言检查） |
 | `scripts\build.ps1` / `scripts\package.ps1` | 构建、测试、部署 Qt 运行时并打包 ZIP |
 | `docs\security-audit.md` | 177 项订阅的详细只读审计 |
 | `docs\research-renderer.md` | 两个候选渲染内核的实测对比与安全/许可评估 |
@@ -145,13 +147,13 @@ build\lumawall_tests.exe
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 ```
 
-`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.1.1-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--auto-next`、`--auto-next-delay <ms>`、`--auto-search <text>`、`--auto-toggle <objectName>`、`--auto-quit`、`--auto-tray-cycle`、`--capture <png>`、`--bench-ui <json>`；另有 `--autostart`/`--tray` 静默进托盘。这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。`--auto-next-delay` 用于把「下一张」推迟到当前壁纸已出首帧之后，便于自动化验证真实热切换。
+`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.1.2-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--auto-next`、`--auto-next-delay <ms>`、`--auto-search <text>`、`--auto-toggle <objectName>`、`--auto-quit`、`--auto-tray-cycle`、`--capture <png>`、`--bench-ui <json>`；另有 `--autostart`/`--tray` 静默进托盘。这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。`--auto-next-delay` 用于把「下一张」推迟到当前壁纸已出首帧之后，便于自动化验证真实热切换。
 
 ## 已验证与未覆盖
 
 已在本机实际验证：
 
-- 135 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返（含 closeToTray）、Steam 项目解析、Wallpaper Engine 已安装缓存解析与过滤、自启动命令与 HKCU Run 临时值往返、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告、worker 启动参数与 `--ready-event` 透传等。
+- 146 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返（含 closeToTray）、Steam 项目解析、Wallpaper Engine 已安装缓存解析与过滤、自启动命令与 HKCU Run 临时值往返、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告、worker 启动参数与 `--ready-event` 透传、日期 Scene Text 层宽补丁等。
 - 通过自动化驱动真实界面完成：空库引导、演示库 7 项渲染、177 项首版订阅导入与 1.0.1 按「已安装」导入 35 项、应用场景、视频、GIF、网页、阻止程序类条目、Defender 复核通过；1.0.1 回归覆盖重新导入、应用、暂停与 worker 清理。
 - 1.1.0 回归：UI 开关写入并移除 HKCU Run 启动项；`closeToTray=false` 关闭窗口正常退出；关闭到托盘后进程存活且二次启动 0.2–0.3 秒唤醒；托盘态可恢复活动场景 worker；隐藏态 1 分钟自动轮播成功切换；关闭到托盘时活动 worker 保持同一 PID，`--auto-quit` 退出后 worker 清理；重新打开后搜索 `4K` 仍为 6/35。
 - 真实桌面嵌入：worker 窗口 `FrameRustWallpaperWindow_1` 出现在 `Progman`/`WorkerW` 的 `SHELLDLL_DefView` 之后，没有可见的顶层播放窗口。
@@ -159,6 +161,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 - 全屏暂停：用另一个全屏窗口覆盖屏幕，2.5 秒内 worker 从 1 个变为 0 个；全屏关闭后 worker 自动恢复，应用退出后无残留。
 - 热切换（1.1.1）：8–16 ms 采样 Progman 下可嵌入的 `FrameRustWallpaperWindow_*` 与主窗口 `WM_NULL` 响应，Scene→Scene、Scene→Video、Scene→Web、Video→Scene 与 60 秒自动轮播期间可见壁纸窗口从未归零，`uiTimeoutSamples=0`，切换阶段 UI 往返延迟低于 20 ms；候选路径无效时旧壁纸、旧 PID 与 `activeKey` 保持不变，无残留 worker。
 - 正常停止或退出时 worker 日志出现 `Clean shutdown complete`、`Stopped ... cleanly` 与 `EXIT code=0 status=normal`；被替换的旧 worker 通过独立 Job 异步退役（`RETIRE`/`EXIT stopping=yes`），不触发桌面重绘，也没有残留 `frame-tools` 或 WebView2 子进程；模拟强制结束时 `FrameRust*` 窗口数为 0。
+- 日期 Scene 兼容（1.1.2）：对已安装 34 项扫描得到 8 个 Scene、15 个受影响的日期/年月 Text 层；`inZOI SKY.` 与 `Ancient Remnants 21:9 w lofi` 经 `render-scene` 复测，星期与日期年份恢复单行；经真实 LumaWall 启动日志确认使用 `scene-compat` 副本，首次解包+打补丁在后台线程完成，UI 探针最大往返 18.5 ms、超时 0。
+- 截图叠加层（1.1.2）：4.2 秒置顶半透明截图样式全屏窗成为前台时，worker PID 保持不变且日志无 `STOP`；普通非层叠全屏测试窗口仍触发 `STOP`→`EXIT`，关闭后 `START`→`READY`。
 - Defender 界面复核 1155728109 返回未发现威胁，并写入 `library.json` 的 `defender: clean`。
 
 未覆盖或已知限制：

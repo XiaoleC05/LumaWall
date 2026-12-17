@@ -9,7 +9,7 @@ $qtTools = if ($env:LUMAWALL_QT_TOOLS) { $env:LUMAWALL_QT_TOOLS } else { 'D:\01_
 $qtPrefix = if ($env:LUMAWALL_QT_PREFIX) { $env:LUMAWALL_QT_PREFIX } else { 'D:\01_DevTools\QT\6.11.0\mingw_64' }
 $windeployqt = Join-Path $qtPrefix 'bin\windeployqt.exe'
 if (-not (Test-Path $windeployqt)) { throw "windeployqt not found: $windeployqt" }
-$version = '1.1.1'
+$version = '1.1.2'
 $distRoot = Join-Path $root 'dist'
 $dist = Join-Path $distRoot 'LumaWall'
 $zip = Join-Path $distRoot "LumaWall-$version-win64.zip"

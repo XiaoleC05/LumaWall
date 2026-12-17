@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.1.2 — 2026-12-18
+
+- `fix(scene-text-compat)` #10：修复带日期/年月文字的 Scene 壁纸换行错乱。新增 `SceneCompat`，在后台线程解析 `scene.json`，仅对 `limitwidth!=true`、带 effects 且脚本含日期逻辑的固定尺寸 Text 层扩宽本地占位 box（`pointsize*48`），在数据目录 `scene-compat/<hash>` 生成副本供 worker 播放，不修改原工坊文件；其他 Scene 直接使用原路径。
+- `fix(fullscreen-pause)` #11：截图叠加层不再被误判为需要暂停的全屏应用。`foregroundIsFullscreen` 忽略透明/层叠/非激活/禁用窗口和常见截图工具进程/窗口类，改用 DWM 可见边框并过滤 cloaked 窗口；全屏暂停还需要连续 3 个 750 ms tick，各状态入口复位计数。真实全屏应用仍会暂停并在退出后恢复。
+- 回归：146 项单测全部通过；对已安装 34 项扫描得到 8 个 Scene、15 个受影响的日期 Text 层；`inZOI SKY.`、`Ancient Remnants 21:9 w lofi` 的 `render-scene` 输出星期与日期年份恢复单行；首次兼容准备的 UI 探针最大往返 18.5 ms、超时 0；4.2 秒置顶半透明截图样式 overlay 成为前台时 worker PID 不变、无 STOP，普通全屏测试窗口仍触发 STOP→EXIT→START→READY。重新打包 `dist/LumaWall-1.1.2-win64.zip`。
+- 文档：更新 README 与 `docs/verification.md` 的 1.1.2 回归记录。
+
 ## 1.1.1 — 2026-12-18
 
 - `fix(wallpaper-switch)` #9：壁纸切换改为热切换。新 worker 用独立命名的 `--ready-event` 隐藏启动，首帧就绪并接管后才异步退役旧 worker；不再在 UI 线程同步 `waitForFinished`，也不让旧 worker 的 Drop 刷新桌面。每个 worker 独立 Job Object；视频/网页/图片在 ready 事件后保留 350 ms settle。新候选启动失败、提前退出或 60 秒未就绪时，旧壁纸、旧 PID 与 `activeKey` 保持不变；无替代 worker 的停止/退出仍保留优雅停止与 1.5 秒超时回退。
