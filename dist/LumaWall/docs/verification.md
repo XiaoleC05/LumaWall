@@ -99,3 +99,24 @@ Private WS 来自 `Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate`（MB）
 - **托盘播放连续性**：活动场景播放中关闭窗口到托盘，worker PID 18548 保持不变；再次启动同一数据目录唤醒窗口后仍是同一 worker、界面恢复；`--auto-quit` 退出后 worker 已清理。
 - **界面重建恢复**：关闭到托盘前搜索 `4K`（6/35），唤醒后通过 `--auto-tray-cycle` 抓图仍为搜索 `4K`、显示 6/35，筛选芯片、卡片、概览、详情与两个新开关布局正确；`--bench-ui` 重新跑通搜索/筛选/选择（select_runs=8）。
 - **内存**：`--autostart` 空闲托盘 PrivateWS 28.2→0.34 MB（PrivateBytes 32.2→6.66 MB）；关闭到托盘（关闭前可见 34.39 MB）→2.77 MB WS（原仅隐藏为 36.92 MB）；隐藏态活动场景 UI 0.58 MB + worker 进程树约 34.5–38.2 MB；隐藏态 8 秒 UI CPU 增量低于 15.6 ms 计时精度；可见空闲窗口 35.8 MB 与对照 35.7 MB 持平。
+
+## 1.1.1 壁纸热切换回归
+
+本轮改造 `EngineManager`：每个请求单独保存 `Worker{process,pid,job,event,timers,tail}`，先启动隐藏的新 worker 并用唯一 `Local\LumaWallWorkerReady.<pid>.<seq>` 手动复位事件等 `frame-tools --ready-event`；事件到达后新窗口已显示，再关闭旧 worker 的独立 Job Object，UI 线程不做 `waitForFinished`。播放/退出仍走 `CTRL_BREAK` 优雅停止；只有原壁纸停止且无替代 worker 时才对 1.5 秒超时 worker 调用 `SPI_SETDESKWALLPAPER`。
+
+- **构建与单测**：`scripts/build.ps1` Release 构建通过；`ALL TESTS PASSED checks=135 failures=0`（新增 9 项 `buildWorkerArguments` 断言：保持 headless/静音/fps 夹取、可选 `--ready-event <name>` 透传）。
+- **热切换稳定性**：用 8–16 ms 外部探针枚举 Progman 的 `FrameRustWallpaperWindow_*` 并调用 `SendMessageTimeout(WM_NULL)`，同时新增 `--auto-next-delay` 等待首帧后触发真实「下一张」：
+
+| 切换 | 探针时长 | 最大 UI 往返 | UI 超时采样 | 可见壁纸窗口归零采样 | 过渡期最大窗口数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Scene→Scene（延迟下一张） | 10.5 s | 42.6 ms（含首次构建 UI） | 0 | 0 | 2（旧 + 隐藏新） |
+| Scene→Video（含 350 ms settle） | 8.5 s | 14.9 ms | 0 | 0 | 2 → 1 |
+| Scene→Web（含 350 ms settle） | 8.5 s | 17.5 ms | 0 | 0 | 2 → 1 |
+| Video→Scene | 8.5 s | 11.2 ms | 0 | 0 | 2 → 1 |
+| 60 s 自动轮播（4303 行探针） | 66 s | 16.7 ms | 0 | 0 | 2 → 1 |
+
+探针逐行状态：新进程创建时子窗口为 hidden（旧窗口仍 visible）；`READY` 后新窗口 visible，`RETIRE`/`EXIT` 紧接其后；整个正常切换过程中不存在两个窗口都不可见的采样。首帧事件后旧 worker 被异步终止，没有 `Clean shutdown complete` 的 Drop 刷新；退出时仍可看到 `Clean shutdown complete`、`Stopped ... cleanly` 与 `EXIT code=0 status=normal`。
+
+- **失败回退**：将下一张的 `targetPath` 指向不存在路径后触发切换，新 worker 以 code 1 退出，日志出现 `EXIT ... stopping=no` 且无 `READY`；旧 worker PID 保持可见、探针 0 次可见窗口归零，`settings.json.activeKey` 自动回到旧壁纸 `steam:3469390911`。
+- **竞态与退出**：`--auto-next`（850 ms 时首个候选尚未 READY）触发 `SUPERSEDED`，旧隐藏候选被取消、最新候选接管；`--auto-quit`、`--auto-pause`、切换到新壁纸后 `--exit-after` 退出均无 `LumaWall`/`frame-tools` 残余进程，退出码 0。
+- **仍未覆盖**：多显示器混合 DPI、应用/Live2D（产品当前拒绝）、Web 页面首绘完成信号的逐帧视觉证明；`--ready-event` 对 Web/Video 仅表示播放器/视图已创建，因此额外保留 350 ms settle，未对每个壁纸逐帧录屏。

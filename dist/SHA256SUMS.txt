@@ -1,1 +1,1 @@
-7e6d4dbfd05f124df49f991c14af3ae54bbce803b54854436d84eb23b56dd9c6  LumaWall-1.1.0-win64.zip
+25ea00dcb98adb4d9a444b7d91ca0fc2c9a1016c6c63e04990742846a7bcea56  LumaWall-1.1.1-win64.zip

@@ -4,6 +4,7 @@
 #include "core/securityscanner.h"
 #include "core/settings.h"
 #include "core/steamimporter.h"
+#include "core/workerarguments.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -62,6 +63,26 @@ static void testRotation() {
     CHECK(pickNextPlayable(one, "missing", false, 1) == "one", "first eligible when none active");
     CHECK(nextSwitchAtMs(1000, 30) == 1000 + 30LL * 60 * 1000, "interval math");
     CHECK(nextSwitchAtMs(1000, 0) == 1000 + 60 * 1000, "interval clamps min 1");
+}
+
+static void testWorkerArguments() {
+    WallpaperItem item = plainItem("scene", WallpaperKind::Scene, ScanLevel::Safe);
+    item.targetPath = QStringLiteral("D:/壁纸/My Scene");
+
+    const QStringList plain = buildWorkerArguments(item, 30);
+    CHECK(plain.contains(QStringLiteral("run-wallpaper")), "worker command starts with run-wallpaper");
+    CHECK(plain.contains(item.targetPath), "worker command carries the target path");
+    CHECK(plain.contains(QStringLiteral("--no-pause")) && plain.contains(QStringLiteral("--no-tray")) && plain.contains(QStringLiteral("--mute")), "worker stays headless, paused-by-host and muted");
+    CHECK(plain.value(plain.indexOf(QStringLiteral("--fps")) + 1) == QStringLiteral("30"), "worker respects target fps");
+    CHECK(!plain.contains(QStringLiteral("--ready-event")), "plain start has no ready event");
+    CHECK(buildWorkerArguments(item, 1).value(plain.indexOf(QStringLiteral("--fps")) + 1) == QStringLiteral("10"), "worker fps clamps to 10");
+    CHECK(buildWorkerArguments(item, 240).value(plain.indexOf(QStringLiteral("--fps")) + 1) == QStringLiteral("60"), "worker fps clamps to 60");
+
+    const QString eventName = QStringLiteral("Local\\LumaWallWorker_123_1");
+    const QStringList ready = buildWorkerArguments(item, 30, eventName);
+    const int readyAt = ready.indexOf(QStringLiteral("--ready-event"));
+    CHECK(readyAt > 0 && readyAt + 1 < ready.size() && ready.at(readyAt + 1) == eventName, "ready handshake passes the named event");
+    CHECK(!plain.contains(QStringLiteral("--ready-event")), "existing plain arguments stay unchanged");
 }
 
 static void testStaticScanner() {
@@ -266,6 +287,7 @@ int main(int argc, char **argv) {
     if (args.contains(QStringLiteral("--real-inventory"))) { realInventory(); return 0; }
     QTextStream out(stdout);
     testRotation(); out << "rotation done\n" << Qt::flush;
+    testWorkerArguments(); out << "worker args done\n" << Qt::flush;
     testStaticScanner(); out << "scanner done\n" << Qt::flush;
     testImporter(); out << "importer done\n" << Qt::flush;
     testStore(); out << "store done\n" << Qt::flush;

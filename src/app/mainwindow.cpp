@@ -1557,6 +1557,21 @@ void MainWindow::onEngineStarted() {
 
 void MainWindow::onEngineFailed(const QString &reason) {
     m_engineStartPending = false;
+    const QString stillPlaying = m_engine ? m_engine->activeKey() : QString();
+    if (!stillPlaying.isEmpty()) {
+        // A replacement failed before its first frame; the old wallpaper is still on screen.
+        // Keep settings/UI aligned with what is actually displayed instead of showing an error state.
+        m_engineFailed = false;
+        m_nextSwitchAtMs = 0;
+        m_settings.activeKey = stillPlaying;
+        saveSettings();
+        showToast(QStringLiteral("切换失败，继续播放原壁纸：") + reason, QStringLiteral("error"));
+        updateSelectionVisuals();
+        updateDetail();
+        updatePlaybackUi();
+        updateMemoryUi();
+        return;
+    }
     m_engineFailed = true;
     m_nextSwitchAtMs = 0;
     showToast(QStringLiteral("播放失败：") + reason, QStringLiteral("error"));

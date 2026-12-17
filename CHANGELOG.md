@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.1.1 — 2026-12-18
+
+- `fix(wallpaper-switch)` #9：壁纸切换改为热切换。新 worker 用独立命名的 `--ready-event` 隐藏启动，首帧就绪并接管后才异步退役旧 worker；不再在 UI 线程同步 `waitForFinished`，也不让旧 worker 的 Drop 刷新桌面。每个 worker 独立 Job Object；视频/网页/图片在 ready 事件后保留 350 ms settle。新候选启动失败、提前退出或 60 秒未就绪时，旧壁纸、旧 PID 与 `activeKey` 保持不变；无替代 worker 的停止/退出仍保留优雅停止与 1.5 秒超时回退。
+- 工程：新增 `buildWorkerArguments`（`lumawall_core`）与 `--auto-next-delay <ms>` 自动化参数；新增 9 项启动参数单测，共 135 项断言。
+- 回归：135 项单测全部通过；真实桌面探针在 Scene→Scene、Scene→Video、Scene→Web、Video→Scene 和 60 秒自动轮播切换中可见壁纸窗口从未归零（0 次空窗、0 次 UI 超时，切换阶段 UI 最大往返 17.5 ms）；候选路径无效时旧壁纸与 `activeKey` 保持不变；自动退出/暂停/退出后无 `LumaWall` 或 `frame-tools` 残留。重新打包 `dist/LumaWall-1.1.1-win64.zip`。
+- 文档：更新 README、`docs/verification.md` 的 1.1.1 热切换回归；自动化参数新增 `--auto-next-delay`。
+
 ## 1.1.0 — 2026-12-17
 
 - `feat(tray-autostart)` #6：新增开机自启动（HKCU Run 的 `LumaWall` 值，`--autostart` 静默进入托盘并恢复壁纸）、系统托盘菜单（打开 / 退出）、关闭窗口留在托盘继续播放、按数据目录单实例唤醒已有窗口；控制面板新增「开机自启动」「关闭窗口后留在托盘」开关。

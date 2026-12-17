@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LumaWall VERSION 1.1.0 LANGUAGES CXX)
+project(LumaWall VERSION 1.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,7 @@ add_library(lumawall_core STATIC
     src/core/securityscanner.cpp
     src/core/rotation.cpp
     src/core/autostart.cpp
+    src/core/workerarguments.cpp
 )
 target_include_directories(lumawall_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lumawall_core PUBLIC Qt6::Core)

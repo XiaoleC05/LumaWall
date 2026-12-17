@@ -160,6 +160,7 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
     const bool autoTrayCycle = args.contains(QStringLiteral("--auto-tray-cycle"));
     const QString autoSearch = argValue(args, QStringLiteral("--auto-search"));
     const QString autoToggle = argValue(args, QStringLiteral("--auto-toggle"));
+    const int autoNextDelay = argValue(args, QStringLiteral("--auto-next-delay")).toInt();
     if (exitAfter > 0) QTimer::singleShot(exitAfter, &app, &QCoreApplication::quit);
     const bool hasAction = autoImport || !autoKey.isEmpty() || autoApply || autoDefender || autoNext || autoPause || autoQuit || autoTrayCycle || !autoSearch.isEmpty() || !autoToggle.isEmpty();
     if (capturePath.isEmpty() && !hasAction) return;
@@ -204,7 +205,7 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
         });
         return;
     }
-    *next = [&, autoKey, autoApply, autoDefender, autoNext, autoPause, autoQuit, autoSearch, autoToggle, finish, beginDefenderPoll]() {
+    *next = [&, autoKey, autoApply, autoDefender, autoNext, autoPause, autoQuit, autoSearch, autoToggle, autoNextDelay, finish, beginDefenderPoll]() {
         if (!autoKey.isEmpty()) QMetaObject::invokeMethod(&window, "onCardClicked", Q_ARG(QString, autoKey));
         if (autoQuit) {
             QTimer::singleShot(350, &window, [&window]() { window.quitApplication(); });
@@ -229,7 +230,9 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
             return;
         }
         if (autoNext) {
-            QTimer::singleShot(350, &window, [&window, finish]() {
+            // Optional delay lets automated checks wait until the current wallpaper has painted
+            // its first frame before exercising a real visible hotswap.
+            QTimer::singleShot(autoNextDelay > 0 ? autoNextDelay : 350, &window, [&window, finish]() {
                 QMetaObject::invokeMethod(&window, "onNextClicked");
                 QTimer::singleShot(2400, &window, finish);
             });
@@ -274,13 +277,13 @@ static void runAutomation(MainWindow &window, QApplication &app, const QStringLi
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("LumaWall"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("1.1.0"));
+    QCoreApplication::setApplicationVersion(QStringLiteral("1.1.1"));
     QCoreApplication::setOrganizationName(QStringLiteral("LumaWall"));
     Theme::apply(app);
 
     const QStringList args = app.arguments();
     if (args.contains(QStringLiteral("--version"))) {
-        QMessageBox::information(nullptr, QStringLiteral("LumaWall"), QStringLiteral("LumaWall 1.1.0"));
+        QMessageBox::information(nullptr, QStringLiteral("LumaWall"), QStringLiteral("LumaWall 1.1.1"));
         return 0;
     }
     const QString dataDir = argValue(args, QStringLiteral("--data-dir")).isEmpty()

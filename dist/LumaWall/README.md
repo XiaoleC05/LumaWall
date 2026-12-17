@@ -117,7 +117,9 @@ LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中
 
 托盘化通过「界面从未构建」或「关闭时销毁整个 centralWidget 并清空 QPixmapCache」实现；销毁后调用 `SetProcessWorkingSetSize(-1,-1)` 把物理页交还系统，所以 PrivateWS 大幅下降。Windows 堆会保留已释放的私有提交，关闭到托盘的 PrivateBytes 仍约 37 MB（空闲页可被换出）；重新打开界面时再按需复用。隐藏态 UI 进程 8 秒 CPU 增量低于计时精度，活动场景仍在后台静音渲染。完整方法、回归细节见 [性能复测](docs/performance.md)。
 
-运行中的 worker 在退出后会被清理：正常切换走 `CTRL_BREAK` 让 worker 自行关闭并恢复桌面；超时 1.5 秒则强制结束，并重新应用 Windows 桌面壁纸。应用加入 `KILL_ON_JOB_CLOSE` 的 Job Object，即使主程序崩溃也不会留下播放进程或 WebView2 子进程。
+壁纸切换不会先关闭当前壁纸：新 worker 带着每次独立的 `--ready-event` 隐藏启动，首帧就绪并显示后才退役旧 worker，旧画面全程留在 Progman 的嵌入层里；视频、网页与图片在事件后再保留 350 ms 让首帧落盘。退役旧 worker、发布新 worker 和 UI 更新都不阻塞 Qt 事件循环。每个 worker 使用独立 Job Object，替换旧 worker 时关闭它的 Job 即可静默回收旧进程与 WebView2 子进程，不调用 `SPI_SETDESKWALLPAPER`。启动失败、提前退出或首帧超时只淘汰候选，原壁纸与 `activeKey` 保持不变。
+
+停止播放或退出时仍走 `CTRL_BREAK` 让 worker 自行恢复桌面；1.5 秒未退出则强制结束其 Job Object，并且仅在没有任何替代 worker 时重新应用 Windows 桌面壁纸。Job Object 带 `KILL_ON_JOB_CLOSE`，主程序崩溃也不会留下播放进程或 WebView2 子进程。
 
 ## 文件与构建
 
@@ -127,7 +129,7 @@ LumaWall 的基本原则是：**先检查再播放，永不执行壁纸目录中
 | `dist\LumaWall\engine\` | 隐藏播放内核 `frame-tools.exe` 与 `libmpv-2.dll` |
 | `src\core\` | 数据模型、设置持久化、Steam/VDF 导入、静态安全检查、Defender 桥接、轮播选择 |
 | `src\app\` | Qt Widgets 单窗口 UI、后台播放进程管理、内存/全屏检测 |
-| `tests\test_main.cpp` | 核心单元测试（126 个断言检查） |
+| `tests\test_main.cpp` | 核心单元测试（135 个断言检查） |
 | `scripts\build.ps1` / `scripts\package.ps1` | 构建、测试、部署 Qt 运行时并打包 ZIP |
 | `docs\security-audit.md` | 177 项订阅的详细只读审计 |
 | `docs\research-renderer.md` | 两个候选渲染内核的实测对比与安全/许可评估 |
@@ -143,19 +145,20 @@ build\lumawall_tests.exe
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\package.ps1 -SkipBuild
 ```
 
-`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.1.0-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--auto-search <text>`、`--auto-toggle <objectName>`、`--auto-quit`、`--auto-tray-cycle`、`--capture <png>`、`--bench-ui <json>`；另有 `--autostart`/`--tray` 静默进托盘。这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。
+`package.ps1` 会重建 `dist\LumaWall` 并生成 `dist\LumaWall-1.1.1-win64.zip` 与哈希。界面截图和自动化验收可以用 `LumaWall.exe` 的开发参数复现：`--data-dir <目录>`、`--auto-import`、`--auto-key <key>`、`--auto-apply`、`--auto-defender`、`--auto-next`、`--auto-next-delay <ms>`、`--auto-search <text>`、`--auto-toggle <objectName>`、`--auto-quit`、`--auto-tray-cycle`、`--capture <png>`、`--bench-ui <json>`；另有 `--autostart`/`--tray` 静默进托盘。这些参数只调用与真实按钮相同的槽函数，不会绕过安全检查。`--auto-next-delay` 用于把「下一张」推迟到当前壁纸已出首帧之后，便于自动化验证真实热切换。
 
 ## 已验证与未覆盖
 
 已在本机实际验证：
 
-- 126 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返（含 closeToTray）、Steam 项目解析、Wallpaper Engine 已安装缓存解析与过滤、自启动命令与 HKCU Run 临时值往返、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告等。
+- 135 个单元断言全部通过：遮挡/跳过规则、顺序与随机轮播、间隔换算、设置与壁纸库往返（含 closeToTray）、Steam 项目解析、Wallpaper Engine 已安装缓存解析与过滤、自启动命令与 HKCU Run 临时值往返、路径穿越拒绝、预设依赖、伪装 PE、脚本阻断、网页警告、worker 启动参数与 `--ready-event` 透传等。
 - 通过自动化驱动真实界面完成：空库引导、演示库 7 项渲染、177 项首版订阅导入与 1.0.1 按「已安装」导入 35 项、应用场景、视频、GIF、网页、阻止程序类条目、Defender 复核通过；1.0.1 回归覆盖重新导入、应用、暂停与 worker 清理。
 - 1.1.0 回归：UI 开关写入并移除 HKCU Run 启动项；`closeToTray=false` 关闭窗口正常退出；关闭到托盘后进程存活且二次启动 0.2–0.3 秒唤醒；托盘态可恢复活动场景 worker；隐藏态 1 分钟自动轮播成功切换；关闭到托盘时活动 worker 保持同一 PID，`--auto-quit` 退出后 worker 清理；重新打开后搜索 `4K` 仍为 6/35。
 - 真实桌面嵌入：worker 窗口 `FrameRustWallpaperWindow_1` 出现在 `Progman`/`WorkerW` 的 `SHELLDLL_DefView` 之后，没有可见的顶层播放窗口。
 - 轮播：将间隔设为 1 分钟后应用「极光山谷」，61 秒后自动切到下一项「流萤森林」，`settings.json` 的 `activeKey` 与日志均更新，退出码 0。
 - 全屏暂停：用另一个全屏窗口覆盖屏幕，2.5 秒内 worker 从 1 个变为 0 个；全屏关闭后 worker 自动恢复，应用退出后无残留。
-- 正常关闭或切换时 worker 日志出现 `Clean shutdown complete`、`Stopped ... cleanly` 与 `EXIT code=0 status=normal`，没有残留 `frame-tools` 或 WebView2 子进程；模拟强制结束时 `FrameRust*` 窗口数为 0。
+- 热切换（1.1.1）：8–16 ms 采样 Progman 下可嵌入的 `FrameRustWallpaperWindow_*` 与主窗口 `WM_NULL` 响应，Scene→Scene、Scene→Video、Scene→Web、Video→Scene 与 60 秒自动轮播期间可见壁纸窗口从未归零，`uiTimeoutSamples=0`，切换阶段 UI 往返延迟低于 20 ms；候选路径无效时旧壁纸、旧 PID 与 `activeKey` 保持不变，无残留 worker。
+- 正常停止或退出时 worker 日志出现 `Clean shutdown complete`、`Stopped ... cleanly` 与 `EXIT code=0 status=normal`；被替换的旧 worker 通过独立 Job 异步退役（`RETIRE`/`EXIT stopping=yes`），不触发桌面重绘，也没有残留 `frame-tools` 或 WebView2 子进程；模拟强制结束时 `FrameRust*` 窗口数为 0。
 - Defender 界面复核 1155728109 返回未发现威胁，并写入 `library.json` 的 `defender: clean`。
 
 未覆盖或已知限制：

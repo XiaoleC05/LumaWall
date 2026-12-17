@@ -2,6 +2,7 @@
 
 #include "core/models.h"
 
+#include <QList>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -18,6 +19,9 @@ ProcessMemoryUsage sampleProcessMemory(quint64 selfPid, quint64 workerPid = 0);
 // True when the foreground window is another process covering its entire monitor.
 bool foregroundIsFullscreen(quint32 *pidOut = nullptr);
 
+// Owns hidden frame-tools workers. A replacement worker is launched hidden with a named
+// ready event and the old wallpaper stays visible until the first frame is ready; retirement
+// is asynchronous so switching never blocks the UI thread or exposes the Windows wallpaper.
 class EngineManager : public QObject {
     Q_OBJECT
 public:
@@ -33,6 +37,8 @@ public:
     void stop(bool restoreHost = true);
     bool isActive() const;
     qint64 workerPid() const;
+    // Key of the wallpaper currently visible on the desktop (not a pending replacement).
+    QString activeKey() const;
     QString lastOutput() const { return m_tail; }
 
 signals:
@@ -41,24 +47,36 @@ signals:
     void unexpectedExit(const QString &reason);
 
 private:
-    void onReadyRead();
-    void onFinished(int exitCode, QProcess::ExitStatus status);
-    void onError(QProcess::ProcessError error);
+    struct Worker;
+
+    Worker *createWorker(const WallpaperItem &item, int fps);
+    void promoteWorker(Worker *worker);
+    void cancelWorker(Worker *worker);
+    void retireWorker(Worker *worker, bool restoreOnHardKill);
+    void onWorkerStarted(Worker *worker);
+    void onWorkerReady(Worker *worker);
+    void onWorkerReadyTimeout(Worker *worker);
+    void onWorkerStopTimeout(Worker *worker);
+    void onWorkerReadyRead(Worker *worker);
+    void onWorkerFinished(Worker *worker, int exitCode, QProcess::ExitStatus status);
+    void onWorkerError(Worker *worker, QProcess::ProcessError error);
+    void closeWorkerReadyEvent(Worker *worker);
+    void attachJob(Worker *worker);
+    void closeJob(Worker *worker);
+    void shutdownAll();
     void appendLog(const QString &text);
-    void attachJob();
-    void closeJob();
     static bool sendGracefulBreak(qint64 pid);
     static void refreshDesktop();
 
     QString m_engineDir;
     QString m_logDir;
-    QProcess *m_proc = nullptr;
-    void *m_job = nullptr;
-    bool m_stopping = false;
-    bool m_failed = false;
+    QList<Worker *> m_workers;
+    Worker *m_active = nullptr;   // visible, ready worker (the one on the desktop)
+    Worker *m_pending = nullptr;  // newest launch request, not yet ready
     QString m_tail;
     QString m_logFile;
-    qint64 m_pid = 0;
+    quint64 m_readyEventSeq = 0;
+    bool m_shuttingDown = false;
 };
 
 } // namespace lw
