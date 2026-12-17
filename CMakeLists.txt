@@ -17,6 +17,7 @@ add_library(lumawall_core STATIC
     src/core/rotation.cpp
     src/core/autostart.cpp
     src/core/workerarguments.cpp
+    src/core/scenecompat.cpp
 )
 target_include_directories(lumawall_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(lumawall_core PUBLIC Qt6::Core)

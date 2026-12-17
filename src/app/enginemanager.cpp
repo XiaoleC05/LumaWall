@@ -1,5 +1,6 @@
 #include "enginemanager.h"
 #include "core/workerarguments.h"
+#include "core/scenecompat.h"
 
 #include <QCoreApplication>
 #include <QByteArray>
@@ -8,11 +9,13 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QPointer>
 #include <QSet>
 #include <QTextStream>
 #include <QTimer>
 #include <QVector>
+#include <QtConcurrent>
 #include <cstring>
 
 #ifdef Q_OS_WIN
@@ -85,6 +88,7 @@ quint64 fallbackPrivateUsage(quint64 pid) {
     CloseHandle(h);
     return ok ? static_cast<quint64>(pmc.PrivateUsage) : 0;
 }
+
 } // namespace
 #endif
 
@@ -170,6 +174,11 @@ constexpr int kReadyTimeoutMs = 60000;
 // longer so those first frames land before its window is retired.
 constexpr int kMediaSettleMs = 350;
 
+struct CompatPreparation {
+    QString stagedPath;
+    QString error;
+};
+
 QString outputDetail(const QString &tail) {
     QString detail = tail.trimmed();
     const QStringList lines = detail.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
@@ -236,6 +245,7 @@ EngineManager::EngineManager(const QString &engineDir, const QString &logDir, QO
     : QObject(parent), m_engineDir(QDir::cleanPath(engineDir)), m_logDir(QDir::cleanPath(logDir)) {
     QDir().mkpath(m_logDir);
     m_logFile = QDir(m_logDir).filePath(QStringLiteral("engine.log"));
+    m_compatDir = QDir::cleanPath(QDir(m_logDir).absoluteFilePath(QStringLiteral("../scene-compat")));
 }
 
 EngineManager::~EngineManager() {
@@ -288,13 +298,46 @@ void EngineManager::start(const WallpaperItem &item, int fps) {
         appendLog(QStringLiteral("[%1] SUPERSEDED %2 pid=%3\n").arg(nowIso(), superseded->key).arg(superseded->pid));
         cancelWorker(superseded);
     }
+    const quint64 seq = ++m_launchSeq;
     m_tail.clear();
 
-    Worker *worker = createWorker(item, fps);
+    if (item.kind == WallpaperKind::Scene) {
+        // Scene JSON parsing/extraction can take ~100ms on first use. Keep it off the UI thread
+        // and launch the candidate later only if this request is still the newest one.
+        auto *watcher = new QFutureWatcher<CompatPreparation>(this);
+        connect(watcher, &QFutureWatcher<CompatPreparation>::finished, this,
+                [this, watcher, item, fps, seq]() {
+            const CompatPreparation out = watcher->result();
+            watcher->deleteLater();
+            if (m_shuttingDown || seq != m_launchSeq) return;
+            if (!out.stagedPath.isEmpty()) {
+                appendLog(QStringLiteral("[%1] COMPAT %2 -> %3\n").arg(nowIso(), item.key, out.stagedPath));
+            } else if (!out.error.isEmpty()) {
+                appendLog(QStringLiteral("[%1] COMPAT-WARN %2 %3\n").arg(nowIso(), item.key, out.error));
+            }
+            launchPreparedWorker(item, fps, out.stagedPath);
+        });
+        const QString cacheDir = m_compatDir;
+        watcher->setFuture(QtConcurrent::run([item, cacheDir]() {
+            CompatPreparation out;
+            out.stagedPath = prepareSceneCompatibility(item, cacheDir, &out.error);
+            return out;
+        }));
+        return;
+    }
+    launchPreparedWorker(item, fps, QString());
+}
+
+void EngineManager::launchPreparedWorker(const WallpaperItem &item, int fps, const QString &stagedPath) {
+    if (m_shuttingDown) return;
+    WallpaperItem launchItem = item;
+    if (!stagedPath.isEmpty()) launchItem.targetPath = stagedPath;
+    Worker *worker = createWorker(launchItem, fps);
     if (!worker) {
         emit failed(QStringLiteral("无法创建播放内核进程。"));
         return;
     }
+    worker->targetPath = item.targetPath;
     // Keep m_active alive on purpose: the old wallpaper stays visible and its window stays on
     // top until this candidate reports its first frame through --ready-event.
     m_pending = worker;
@@ -469,6 +512,7 @@ void EngineManager::retireWorker(Worker *worker, bool restoreOnHardKill) {
 
 void EngineManager::stop(bool restoreHost) {
     if (m_shuttingDown) return;
+    ++m_launchSeq;
     if (m_pending) {
         Worker *pending = m_pending;
         m_pending = nullptr;
@@ -650,6 +694,7 @@ void EngineManager::closeJob(Worker *worker) {
 void EngineManager::shutdownAll() {
     if (m_shuttingDown) return;
     m_shuttingDown = true;
+    ++m_launchSeq;
     const QList<Worker *> workers = m_workers;
     m_workers.clear();
     m_active = nullptr;

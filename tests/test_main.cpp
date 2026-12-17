@@ -5,10 +5,12 @@
 #include "core/settings.h"
 #include "core/steamimporter.h"
 #include "core/workerarguments.h"
+#include "core/scenecompat.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -85,6 +87,33 @@ static void testWorkerArguments() {
     CHECK(!plain.contains(QStringLiteral("--ready-event")), "existing plain arguments stay unchanged");
 }
 
+static void testSceneTextCompat() {
+    const QByteArray scene = R"JSON({
+      "objects": [
+        {"name":"Date","size":"596.00000 282.00000","pointsize":36,"limitwidth":false,"effects":[{"file":"shine"}],"text":{"script":"let d = new Date(); return d.getDate() + ' ' + d.getMonth();","value":"<Date>"}},
+        {"name":"Day","size":"400.00000 221.00000","pointsize":{"value":26},"effects":[{"file":"glow"}],"text":{"script":"return new Date().getDay();","value":"DAY"}},
+        {"name":"Clock","size":"300.00000 100.00000","pointsize":32,"effects":[{"file":"glow"}],"text":{"script":"return new Date().getHours();","value":"12:34"}},
+        {"name":"Wrapped","size":"300.00000 100.00000","pointsize":32,"limitwidth":true,"effects":[{"file":"glow"}],"text":{"script":"return new Date().getMonth();","value":"x"}},
+        {"name":"Plain","size":"300.00000 100.00000","pointsize":32,"effects":[],"text":{"script":"return new Date().getMonth();","value":"x"}}
+      ]
+    })JSON";
+    QByteArray patched;
+    QStringList layers;
+    QString error;
+    CHECK(patchSceneTextWrapping(scene, &patched, &layers, &error), "date scene JSON parses");
+    CHECK(layers.size() == 2 && layers.contains(QStringLiteral("Date")) && layers.contains(QStringLiteral("Day")), "only fixed effect date layers are patched");
+    const QJsonArray objects = QJsonDocument::fromJson(patched).object().value(QStringLiteral("objects")).toArray();
+    CHECK(objects.at(0).toObject().value(QStringLiteral("size")).toString() == QStringLiteral("1728.00000 282.00000"), "date text box widens to 48pt-safe width");
+    CHECK(objects.at(1).toObject().value(QStringLiteral("size")).toString() == QStringLiteral("1248.00000 221.00000"), "day text box resolves object pointsize and widens");
+    CHECK(objects.at(2).toObject().value(QStringLiteral("size")).toString() == QStringLiteral("300.00000 100.00000"), "non-date clock layer is untouched");
+    CHECK(objects.at(3).toObject().value(QStringLiteral("size")).toString() == QStringLiteral("300.00000 100.00000"), "limitwidth=true layer is untouched");
+    CHECK(objects.at(4).toObject().value(QStringLiteral("size")).toString() == QStringLiteral("300.00000 100.00000"), "non-effect layer is untouched");
+    CHECK(objects.at(0).toObject().value(QStringLiteral("effects")).toArray().size() == 1, "effect list is preserved");
+    CHECK(patched != scene, "patched JSON differs from source");
+    QByteArray unchanged;
+    CHECK(patchSceneTextWrapping(QByteArray("{\"objects\":[]}"), &unchanged, &layers, &error) && layers.isEmpty() && unchanged == QByteArray("{\"objects\":[]}"), "scene without date text stays unchanged");
+    CHECK(!patchSceneTextWrapping(QByteArray("{broken"), &unchanged, &layers, &error) && !error.isEmpty(), "invalid scene JSON reports an error");
+}
 static void testStaticScanner() {
     QTemporaryDir tmp; CHECK(tmp.isValid(), "temp dir");
     const QString root = tmp.path();
@@ -288,6 +317,7 @@ int main(int argc, char **argv) {
     QTextStream out(stdout);
     testRotation(); out << "rotation done\n" << Qt::flush;
     testWorkerArguments(); out << "worker args done\n" << Qt::flush;
+    testSceneTextCompat(); out << "scene text compat done\n" << Qt::flush;
     testStaticScanner(); out << "scanner done\n" << Qt::flush;
     testImporter(); out << "importer done\n" << Qt::flush;
     testStore(); out << "store done\n" << Qt::flush;

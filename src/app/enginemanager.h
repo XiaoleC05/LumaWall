@@ -50,6 +50,7 @@ private:
     struct Worker;
 
     Worker *createWorker(const WallpaperItem &item, int fps);
+    void launchPreparedWorker(const WallpaperItem &item, int fps, const QString &stagedPath);
     void promoteWorker(Worker *worker);
     void cancelWorker(Worker *worker);
     void retireWorker(Worker *worker, bool restoreOnHardKill);
@@ -70,12 +71,14 @@ private:
 
     QString m_engineDir;
     QString m_logDir;
+    QString m_compatDir;
     QList<Worker *> m_workers;
     Worker *m_active = nullptr;   // visible, ready worker (the one on the desktop)
     Worker *m_pending = nullptr;  // newest launch request, not yet ready
     QString m_tail;
     QString m_logFile;
     quint64 m_readyEventSeq = 0;
+    quint64 m_launchSeq = 0;
     bool m_shuttingDown = false;
 };
 
